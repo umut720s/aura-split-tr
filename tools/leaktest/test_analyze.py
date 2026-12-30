@@ -13,6 +13,9 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location('leak_analyze', Path(__file__).with_name('analyze.py'))
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
+receiver_spec = importlib.util.spec_from_file_location('leak_receiver', Path(__file__).with_name('receiver.py'))
+receiver = importlib.util.module_from_spec(receiver_spec)
+receiver_spec.loader.exec_module(receiver)
 LOCAL = '192.0.2.10'
 REMOTE = '198.51.100.9'
 META = {'local_ips': [LOCAL], 'wireguard_endpoint': {'ip': REMOTE, 'port': 51820}}
@@ -274,14 +277,16 @@ class EvidenceTests(unittest.TestCase):
         self.tun = '172.19.0.1'
         self.peer = '203.0.113.8'
         self.p = dict(pid=101, exe=r'C:\Test\control.exe', started=900)
-        self.controls = [dict(mode=mode, nonce='AURA-P0B-' + mode, pid=101, process_started=900,
+        tunneled = dict(pid=102, exe=r'C:\Test\tunnel-control.exe', started=900)
+        self.controls = [dict(mode=mode, nonce='AURA-P0B-' + marker * 32, pid=pid, process_started=900,
                               local_ip=ip, local_port=50000, remote_ip=remote, remote_port=9000,
                               started=999, ended=1002)
-                         for mode, ip, remote in [('direct', LOCAL, REMOTE), ('tunnel', self.tun, '198.51.100.20')]]
-        sockets = [dict(proto=17, pid=101, local_ip=c['local_ip'], local_port=50000) for c in self.controls]
+                         for mode, ip, remote, pid, marker in [('direct', LOCAL, REMOTE, 101, 'd'),
+                                                              ('tunnel', self.tun, '198.51.100.20', 102, 'a')]]
+        sockets = [dict(proto=17, pid=c['pid'], local_ip=c['local_ip'], local_port=50000) for c in self.controls]
         sockets.append(dict(proto=17, pid=303, local_ip=LOCAL, local_port=50001))
         engine = dict(pid=303, exe=r'C:\Test\aurasplit.exe', started=800)
-        self.snapshots = [dict(time=t, active_physical=[1], processes=[self.p, engine], sockets=sockets,
+        self.snapshots = [dict(time=t, active_physical=[1], processes=[self.p, engine, tunneled], sockets=list(sockets),
                                peer=dict(ip=self.peer, port=51820)) for t in (999, 1001)]
         self.meta = dict(activation=dict(time=999, source='capture_operator_confirmation', policy_applied=True, tunnel_up=True), executable_manifest=a.EXECUTABLE_MANIFEST, scenario='L1', started=998, ended=1003, capture_complete=True, max_snapshot_gap=5,
                          interfaces=[dict(if_index=i, component_id=i, kind=kind, local_ips=[ip],
@@ -289,9 +294,9 @@ class EvidenceTests(unittest.TestCase):
                                      for i, kind, ip in [(1, 'physical', LOCAL), (2, 'tun', self.tun)]])
         self.review = {k: True for k in ('loss_checked', 'coverage_checked', 'scenario_stimulus_observed',
                                          'encrypted_metadata_checked', 'outer_correlation_checked')}
-        self.review.update(capture_loss=False, tunnel_receipts={'AURA-P0B-tunnel': dict(received_via_tunnel=True, evidence='receiver log: nonce via VPN exit')})
+        self.review.update(capture_loss=False, tunnel_receipts={self.controls[1]['nonce']: dict(received_via_tunnel=True, evidence='receiver log: nonce via VPN exit')})
         direct = eth(udp(self.controls[0]['nonce'].encode(), dport=9000))
-        outer = eth(udp(b'\x04\0\0\0' + b'X' * 64, sport=50001, dport=51820), dst=self.peer)
+        outer = eth(udp(b'\x04\0\0\0' + b'X' * 108, sport=50001, dport=51820), dst=self.peer)
         tunnel = eth(udp(self.controls[1]['nonce'].encode(), dport=9000), src=self.tun, dst='198.51.100.20')
         self.frames = {'physical': [direct, outer], 'tun': [tunnel]}
         for kind in self.frames:
@@ -414,6 +419,24 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result['result'], 'INCONCLUSIVE')
             self.assertIn('capture_parse_error_or_drops', result['issues'])
 
+    def test_duplicate_statistics_cannot_erase_drops(self):
+        self.run_fixture()
+        path = self.root / 'physical.pcapng'
+        stats = struct.pack('<III', 0, 0, 1000000000)
+        stats += struct.pack('<HHQHHQHH', 5, 8, 1, 5, 8, 0, 0, 0)
+        path.write_bytes(path.read_bytes() + block(5, stats))
+        result = a.analyze_run(self.manifest, self.review)
+        self.assertEqual(result['result'], 'INCONCLUSIVE')
+        self.assertIn('capture_parse_error_or_drops', result['issues'])
+
+    def test_malformed_dns_cannot_be_silently_labelled_unrelated(self):
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        self.frames['physical'].append(eth(udp(b'short')))
+        self.assert_inconclusive('protocol_parse_gap')
+        self.frames['physical'][-1] = eth(udp(struct.pack('!HHHHHH', 1, 0, 1025, 0, 0, 0)
+                                                + b'\0\0\x01\0\x01' * 1025))
+        self.assert_inconclusive('protocol_parse_gap')
+
     def test_missing_interface(self):
         self.snapshots[1]['active_physical'].append(3)
         self.assert_inconclusive('physical_interface_not_captured')
@@ -456,8 +479,72 @@ class EvidenceTests(unittest.TestCase):
         self.assert_inconclusive('tunnel_positive_control_missing')
 
     def test_handshake_not_data_control(self):
-        self.frames['physical'][1] = eth(udp(b'\x01\0\0\0' + b'X' * 64, dport=51820), dst=self.peer)
+        self.frames['physical'][1] = eth(udp(b'\x01\0\0\0' + b'X' * 144, sport=50001, dport=51820), dst=self.peer)
         self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_keepalive_or_undersized_data_cannot_cover_nonce(self):
+        for size in (32, 48, 96):
+            data = b'\x04\0\0\0' + b'X' * (size - 4)
+            self.frames['physical'][1] = eth(udp(data, sport=50001, dport=51820), dst=self.peer)
+            self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_non_engine_packet_to_peer_cannot_cover_nonce(self):
+        self.snapshots[0]['processes'][1]['exe'] = r'C:\Test\other.exe'
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_explicit_leak_label_precedes_outer_candidate(self):
+        self.review['flow_labels'] = {'1': 'discord'}
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'FAIL', result)
+        self.assertIn(1, result['leaks'])
+
+    def test_translated_plaintext_nonce_cannot_be_labelled_unrelated(self):
+        c = self.controls[1]
+        self.frames['physical'].append(eth(udp(c['nonce'].encode(), sport=50001, dport=9000),
+                                           src=LOCAL, dst=c['remote_ip']))
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        result = self.assert_inconclusive('tunnel_positive_control_missing')
+        self.assertIn(2, result['leaks'])
+
+    def test_mixed_exit_receipts_never_pass_in_either_order(self):
+        nonce = self.controls[1]['nonce']
+        records = [dict(nonce=nonce, source=src) for src in (REMOTE, self.peer)]
+        for ordered in (records, records[::-1]):
+            receipts = receiver.tunnel_receipts(ordered, self.peer)
+            self.assertIs(receipts[nonce]['received_via_tunnel'], False)
+            self.review['tunnel_receipts'] = receipts
+            self.assert_inconclusive('tunnel_positive_control_missing')
+        self.review['tunnel_receipts'] = receiver.tunnel_receipts([records[1]] * 2, self.peer)
+        self.assertEqual(self.run_fixture()['result'], 'PASS')
+
+    def test_controls_must_use_distinct_executables_and_unique_nonces(self):
+        self.snapshots[0]['processes'][2]['exe'] = self.p['exe'].upper()
+        self.assert_inconclusive('control_executables_not_independent')
+        self.controls[1]['nonce'] = self.controls[0]['nonce']
+        self.assert_inconclusive('invalid_or_reused_control')
+
+    def test_controls_must_be_entirely_after_activation(self):
+        self.controls[1]['started'] = 998
+        self.assert_inconclusive('control_outside_protected_window')
+
+    def test_valid_first_control_cannot_hide_missing_recovery_control(self):
+        self.controls.append(dict(self.controls[1], nonce='AURA-P0B-' + 'e' * 32, started=1001))
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_empty_receipt_reference_is_not_evidence(self):
+        self.review['tunnel_receipts'][self.controls[1]['nonce']]['evidence'] = '   '
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_quality_flags_require_boolean_proof(self):
+        self.meta['capture_complete'] = 'false'
+        self.assert_inconclusive('incomplete_capture')
+        self.meta['capture_complete'] = True
+        self.review['capture_loss'] = None
+        self.assert_inconclusive('capture_loss_or_unknown')
+
+    def test_unreadable_wildcard_socket_never_resolves_to_known_owner(self):
+        self.snapshots[0]['sockets'].append(dict(proto=17, pid=404, local_ip='0.0.0.0', local_port=50000))
+        self.assert_inconclusive('unattributed_physical_flow')
 
     def test_peer_endpoint_change(self):
         self.snapshots[0]['peer']['ip'] = '203.0.113.99'
@@ -474,8 +561,8 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(result['leaks'])
 
     def test_pid_reuse_or_shared_udp_port_is_unknown(self):
-        self.snapshots[0]['processes'].append(dict(pid=102, exe='other.exe', started=910))
-        self.snapshots[0]['sockets'].append(dict(proto=17, pid=102, local_ip='0.0.0.0', local_port=50000))
+        self.snapshots[0]['processes'].append(dict(pid=103, exe='other.exe', started=910))
+        self.snapshots[0]['sockets'].append(dict(proto=17, pid=103, local_ip='0.0.0.0', local_port=50000))
         self.assert_inconclusive('unattributed_physical_flow')
 
     def test_opaque_flow_requires_telemetry(self):
