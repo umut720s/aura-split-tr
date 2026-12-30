@@ -32,7 +32,7 @@ not legal advice.
 | `github.com/cretz/bine` | `v0.2.0` | MIT | Copyright (c) 2018 Chad Retz | [T-9808ceffe450ef16](#t-9808ceffe450ef16) |
 | `github.com/database64128/tfo-go/v2` | `v2.3.2` | MIT | Copyright (c) 2021 database64128 | [T-092daaeb0ef37d1e](#t-092daaeb0ef37d1e) |
 | `github.com/fsnotify/fsnotify` | `v1.9.0` | BSD-3-Clause | Copyright © 2012 The Go Authors. All rights reserved. | [T-2dfbe6d2b5eb18b5](#t-2dfbe6d2b5eb18b5) |
-| `github.com/go-chi/chi/v5` | `v5.3.0` | MIT | Copyright (c) 2015-present Peter Kieltyka (https://github.com/pkieltyka), Google Inc. | [T-a2d51b7515acfaff](#t-a2d51b7515acfaff) |
+| `github.com/go-chi/chi/v5` | `v5.5.0` | MIT | Copyright (c) 2015-present Peter Kieltyka (https://github.com/pkieltyka), Google Inc. | [T-a2d51b7515acfaff](#t-a2d51b7515acfaff) |
 | `github.com/go-chi/render` | `v1.0.3` | MIT | Copyright (c) 2016-Present https://github.com/go-chi authors | [T-98e196bb920eee8b](#t-98e196bb920eee8b) |
 | `github.com/go-ole/go-ole` | `v1.3.0` | MIT | Copyright © 2013-2017 Yasuhiro Matsumoto, | [T-d883dbca28769ff2](#t-d883dbca28769ff2) |
 | `github.com/gobwas/httphead` | `v0.1.0` | MIT | Copyright (c) 2017 Sergey Kamardin | [T-7d168561ad5212bf](#t-7d168561ad5212bf) |
@@ -69,20 +69,20 @@ not legal advice.
 | `go.uber.org/zap` | `v1.27.1` | MIT | Copyright (c) 2016-2024 Uber Technologies, Inc. | [T-c2b97b3281be2727](#t-c2b97b3281be2727) |
 | `go.uber.org/zap/exp` | `v0.3.0` | MIT | Copyright (c) 2016-2024 Uber Technologies, Inc. | [T-c2b97b3281be2727](#t-c2b97b3281be2727) |
 | `go4.org/netipx` | `v0.0.0-20231129151722-fdeea329fbba` | BSD-3-Clause | Copyright (c) 2020 The Inet.af AUTHORS. All rights reserved. | [T-1bfc4f32f4ec8ca8](#t-1bfc4f32f4ec8ca8) |
-| `golang.org/x/crypto` | `v0.58.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
+| `golang.org/x/crypto` | `v0.60.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
 | `golang.org/x/exp` | `v0.0.0-20260410095643-746e56fc9e2f` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
-| `golang.org/x/mod` | `v0.41.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
-| `golang.org/x/net` | `v0.62.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
-| `golang.org/x/sync` | `v0.24.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
+| `golang.org/x/mod` | `v0.42.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
+| `golang.org/x/net` | `v0.64.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
+| `golang.org/x/sync` | `v0.25.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
 | `golang.org/x/sys` | `v0.50.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
-| `golang.org/x/text` | `v0.43.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
+| `golang.org/x/text` | `v0.44.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
 | `golang.org/x/time` | `v0.15.0` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-911f8f5782931320](#t-911f8f5782931320) |
 | `golang.zx2c4.com/wintun` | `v0.0.0-20230126152724-0fa3db229ce2` | MIT | Copyright (C) WireGuard LLC (per SPDX source headers) | [T-91276db973f25602](#t-91276db973f25602) |
 | `google.golang.org/genproto/googleapis/rpc` | `v0.0.0-20260526163538-3dc84a4a5aaa` | Apache-2.0 | (no copyright line in LICENSE file; see source headers) | [T-cfc7749b96f63bd3](#t-cfc7749b96f63bd3) |
 | `google.golang.org/grpc` | `v1.83.2` | Apache-2.0 | (no copyright line in LICENSE file; see source headers) | [T-cfc7749b96f63bd3](#t-cfc7749b96f63bd3) |
 | `google.golang.org/protobuf` | `v1.36.11` | BSD-3-Clause | Copyright (c) 2018 The Go Authors. All rights reserved. | [T-4835612df0098ca9](#t-4835612df0098ca9) |
 | `lukechampine.com/blake3` | `v1.3.0` | MIT | Copyright (c) 2020 Luke Champine | [T-7a576402565d51f9](#t-7a576402565d51f9) |
-| Go standard library and runtime | `go1.26.11` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-go](#t-go) |
+| Go standard library and runtime | `go1.26.12` | BSD-3-Clause | Copyright 2009 The Go Authors. | [T-go](#t-go) |
 | WinDivert64.sys (embedded by `sing-box/common/windivert` only **without** the `with_external_windivert` tag; not in release builds) | `2.2.2` | LGPL-3.0-only OR GPL-2.0-only (LGPL-3.0 option used) | WinDivert author (basil00), see upstream source headers | [T-windivert](#t-windivert) |
 | wintun.dll amd64 (embedded by `sing-tun/internal/wintun`) | `0.14.1` | LicenseRef-Wintun-Prebuilt-Binaries (proprietary, redistribution conditional) | WireGuard LLC | [T-wintun](#t-wintun) |
 
