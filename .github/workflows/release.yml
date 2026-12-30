@@ -99,6 +99,12 @@ jobs:
       - name: Verify module checksums
         run: go mod verify
 
+      - name: Check release dependencies for known reachable vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags with_gvisor,with_wireguard,with_external_windivert ./...
+
+      - name: Test leak evidence handling
+        run: python -I -B ./tools/leaktest/test_analyze.py
+
       - name: Test
         run: go test -count=1 -tags with_gvisor,with_wireguard,with_external_windivert ./...
 
@@ -150,7 +156,14 @@ jobs:
       - name: Signing status
         run: |
           if ($env:AURA_SIGNING_METHOD) {
-            Get-AuthenticodeSignature dist/aurasplit.exe, "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi" | Format-Table Status, Path -AutoSize
+            if ($env:AURA_SIGNING_METHOD -cne 'signtool-pfx') { throw 'Unsupported signing configuration.' }
+            foreach ($file in @('dist/aurasplit.exe', "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi")) {
+              $sig = Get-AuthenticodeSignature -LiteralPath $file -ErrorAction Stop
+              if ($sig.Status -ne 'Valid' -or -not $sig.TimeStamperCertificate) {
+                throw "Invalid or untimestamped Authenticode signature on $file"
+              }
+              Write-Host "Valid timestamped signature on $file"
+            }
           } else {
             Write-Host "::warning::Authenticode signing is not configured (vars.AURA_SIGNING_METHOD is empty): the exe and the msi are UNSIGNED."
           }
