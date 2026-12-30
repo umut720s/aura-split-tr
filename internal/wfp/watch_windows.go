@@ -6,7 +6,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"sync"
+
+	"aurasplit/internal/browser"
 
 	"golang.org/x/sys/windows"
 )
@@ -38,8 +42,11 @@ func platformWatch(ctx context.Context, targets []WatchTarget, notify func(), fa
 	var ws []watchedDir
 	var errs []error
 	for _, t := range targets {
-		h, err := windows.FindFirstChangeNotification(t.Path, t.Subtree,
-			windows.FILE_NOTIFY_CHANGE_FILE_NAME|windows.FILE_NOTIFY_CHANGE_DIR_NAME)
+		mask := uint32(windows.FILE_NOTIFY_CHANGE_FILE_NAME | windows.FILE_NOTIFY_CHANGE_DIR_NAME)
+		if strings.EqualFold(filepath.Base(t.Path), browser.Directory) {
+			mask |= windows.FILE_NOTIFY_CHANGE_LAST_WRITE | windows.FILE_NOTIFY_CHANGE_SECURITY
+		}
+		h, err := windows.FindFirstChangeNotification(t.Path, t.Subtree, mask)
 		if err != nil {
 			err = fmt.Errorf("open: %w", err)
 			errs = append(errs, fmt.Errorf("watch %s: %w", t.Path, err))

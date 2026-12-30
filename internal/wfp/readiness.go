@@ -13,7 +13,7 @@ type ClassStatus struct {
 	Reason   string `json:"reason"`
 }
 
-// TrafficClasses keeps browser and delegated DNS outside the executable claim.
+// TrafficClasses keeps ordinary browsers and delegated DNS outside the executable claim.
 func TrafficClasses(entries []string, ready bool, reason string) []ClassStatus {
 	counts := map[string]int{}
 	for _, p := range entries {
@@ -31,7 +31,15 @@ func TrafficClasses(entries []string, ready bool, reason string) []ClassStatus {
 		}
 		out = append(out, s)
 	}
-	return append(out, ClassStatus{"routing fallbacks", "routed-not-fail-closed", "Desteklenen Discord kurulum dizinlerindeki tüm programlar, varsayılan süreç adları ve kurulum dosyaları tünel kipinde yönlendirilir, blok kipinde reddedilir; yalnızca yönlendirilen, kaydedilmemiş EXE'ler: routed, not fail-closed. Manifest dışı yollar doğrulanmış manifest kapsamı sayılmaz."}, ClassStatus{"browser Discord", "not-covered", "En iyi çaba (best-effort); kalıcı fail-closed yok."}, ClassStatus{"DNS", "not-covered", "En iyi çaba (best-effort); servis dışı ve şifreli/delege DNS için kalıcı fail-closed yok."})
+	if counts[manifest.BrowserClass] > 0 {
+		item := ClassStatus{Class: manifest.BrowserClass, Coverage: "partial", Reason: reason}
+		if ready {
+			item.Coverage = "protected"
+			item.Reason = "Yalnızca özel dizindeki kayıtlı EXE yolları. DoH şablonu okundu. Etkin Firefox politikası ve paket izolasyonu doğrulanmadı."
+		}
+		out = append(out, item)
+	}
+	return append(out, ClassStatus{"routing fallbacks", "routed-not-fail-closed", "Desteklenen Discord kurulum dizinlerindeki tüm programlar, varsayılan süreç adları ve kurulum dosyaları tünel kipinde yönlendirilir, blok kipinde reddedilir; yalnızca yönlendirilen, kaydedilmemiş EXE'ler: routed, not fail-closed. Manifest dışı yollar doğrulanmış manifest kapsamı sayılmaz."}, ClassStatus{"browser Discord", "not-covered", "Normal tarayıcıda en iyi çaba (best-effort). Kalıcı engelleme yok."}, ClassStatus{"DNS", "not-covered", "En iyi çaba (best-effort); servis dışı ve şifreli/delege DNS için kalıcı fail-closed yok."})
 }
 
 // VerifyPolicy requires an independent readback; legacy implementations fail closed.
@@ -44,6 +52,13 @@ func VerifyPolicy(p Policy, paths []string) error {
 }
 
 type persistentIndex map[Key]FilterRecord
+
+func (r FilterRecord) validLoopback() bool {
+	return r.Persistent && !r.Invalid && r.Action == ActionPermit && r.Loopback &&
+		r.LocalInterface == 0 && r.Weight == WeightLoopbackPermit && len(r.AppID) != 0 &&
+		r.Path != "" && manifest.Class(r.Path) != manifest.BrowserClass &&
+		r.Key == filterKey("loopback-permit", r.Layer, r.AppID)
+}
 
 // An extra permit of our provider could override even a valid block. The
 // only allowed persistent permits are exact-key loopback permits. Dynamic
@@ -59,8 +74,7 @@ func indexPersistent(recs []FilterRecord) (persistentIndex, error) {
 				return nil, fmt.Errorf("wfp: unknown or malformed action on %s", rec.Layer)
 			}
 			if rec.Persistent {
-				if !rec.Loopback || rec.LocalInterface != 0 || rec.Weight != WeightLoopbackPermit ||
-					rec.Key != filterKey("loopback-permit", rec.Layer, rec.AppID) {
+				if !rec.validLoopback() {
 					return nil, fmt.Errorf("wfp: unexpected persistent permit on %s", rec.Layer)
 				}
 			} else if rec.Loopback || rec.LocalInterface == 0 || rec.Weight != WeightTunnelPermit {
@@ -79,6 +93,13 @@ func indexPersistent(recs []FilterRecord) (persistentIndex, error) {
 }
 
 func (idx persistentIndex) verify(a app) error {
+	if manifest.Class(a.path) == manifest.BrowserClass {
+		for _, layer := range Layers {
+			if _, ok := idx[filterKey("loopback-permit", layer, a.id)]; ok {
+				return fmt.Errorf("wfp: dedicated browser has a loopback permit on %s", layer)
+			}
+		}
+	}
 	for _, want := range persistentFilters([]app{a}) {
 		if !idx[want.Key].matches(want) {
 			return fmt.Errorf("wfp: missing or drifted persistent filter on %s", want.Layer)
@@ -87,7 +108,7 @@ func (idx persistentIndex) verify(a app) error {
 	return nil
 }
 
-// Verify checks committed blocks AND loopback permits on all four ALE
+// Verify checks committed blocks and any allowed loopback permits on all four ALE
 // layers. The expected AppID is resolved independently from each path.
 func (f *Firewall) Verify(paths []string) error {
 	return f.verify(paths, 0)

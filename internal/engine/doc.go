@@ -28,6 +28,8 @@
 //     Discord clients by name (Discord.exe, DiscordPTB.exe, DiscordCanary.exe,
 //     DiscordDevelopment.exe), installers matching DiscordInstallerRegex and
 //     the profile's extra process names are routed to the "wg" endpoint.
+//     This also covers all executable files immediately inside the dedicated
+//     Program Files browser root defined by manifest.PathRegex().
 //   - Every listed Discord domain (DiscordDomains, DiscordHosts) goes to "wg"
 //     from any process, browsers included. The profile's legacy
 //     TunnelBrowserDiscord field no longer changes anything.

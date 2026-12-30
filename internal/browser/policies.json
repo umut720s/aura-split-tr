@@ -1,0 +1,14 @@
+{
+  "policies": {
+    "DNSOverHTTPS": {
+      "Enabled": true,
+      "Locked": true,
+      "ProviderURL": "https://1.1.1.1/dns-query",
+      "Fallback": false
+    },
+    "Proxy": {
+      "Mode": "none",
+      "Locked": true
+    }
+  }
+}

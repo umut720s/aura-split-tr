@@ -67,7 +67,7 @@ func CloseConsented(entries []string) error {
 		return err
 	}
 	for _, p := range procs {
-		if !Matches(p.Image, entries) {
+		if !CanCloseDiscord(p.Image, entries) {
 			continue
 		}
 		h, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION|windows.PROCESS_TERMINATE, false, p.PID)
@@ -76,7 +76,9 @@ func CloseConsented(entries []string) error {
 		}
 		image, err := imageOf(h)
 		if err == nil {
-			if Matches(image, entries) && strings.EqualFold(image, p.Image) {
+			var creation, exit, kernel, user windows.Filetime
+			stampErr := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user)
+			if stampErr == nil && !p.Started.IsZero() && time.Unix(0, creation.Nanoseconds()).Equal(p.Started) && CanCloseDiscord(image, entries) && strings.EqualFold(image, p.Image) {
 				err = windows.TerminateProcess(h, 1)
 			} else {
 				err = fmt.Errorf("süreç kimliği değişti; kapatılmadı")

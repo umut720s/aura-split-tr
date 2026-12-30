@@ -10,6 +10,10 @@ import (
 	"strings"
 	"syscall"
 
+	"aurasplit/internal/browser"
+	"aurasplit/internal/manifest"
+	"aurasplit/internal/paths"
+
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
@@ -100,11 +104,32 @@ func Discover() ([]string, error) {
 		return nil, err
 	}
 	found, derr := DiscoverIn(dirs)
-	return found, errors.Join(err, derr)
+	dedicated, berr := browser.Discover(filepath.Dir(paths.InstallDir()), paths.IsTrustedAppDir, paths.IsTrustedFile)
+	if len(dedicated) > 0 {
+		berr = errors.Join(berr, browser.CheckRegistry())
+	}
+	for _, path := range dedicated {
+		if manifest.Class(path) != manifest.BrowserClass {
+			return found, errors.Join(err, derr, berr, errors.New("özel tarayıcı için desteklenmeyen Program Files yolu"))
+		}
+		if len(found) >= MaxPaths {
+			return found, errors.Join(err, derr, berr, ErrCapReached)
+		}
+		found = append(found, path)
+	}
+	return found, errors.Join(err, derr, berr)
 }
 
 // WatchTargets returns the directories to watch for every user profile.
 func WatchTargets() ([]WatchTarget, error) {
 	dirs, err := ProfileDirs()
-	return WatchTargetsIn(dirs), err
+	targets := WatchTargetsIn(dirs)
+	parent := filepath.Dir(paths.InstallDir())
+	root := filepath.Join(parent, browser.Directory)
+	if ok, _ := paths.IsTrustedAppDir(parent); ok {
+		if ok, _ := paths.IsTrustedAppDir(root); ok {
+			targets = append(targets, WatchTarget{Path: root, Subtree: true})
+		}
+	}
+	return targets, err
 }

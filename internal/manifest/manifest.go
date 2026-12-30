@@ -27,8 +27,16 @@ func PathRegex() string {
 	helpers := `(?:updater_launcher|DiscordSystemHelper|audio_effects_helper|gpu_encoder_helper)\.exe`
 	modules := `modules\\(?:discord_utils-[^\\]+\\discord_utils\\DiscordSystemHelper|discord_voice-[^\\]+\\discord_voice\\(?:audio_effects_helper|gpu_encoder_helper))\.exe`
 	installer := `Discord[^\\]*Setup[^\\]*\.exe`
-	return `(?i)\\AppData\\Local\\(?:` + names() + `\\(?:Update\.exe|` + installer + `|app-[^\\]+\\(?:` + desktop + `|` + helpers + `|` + modules + `))|SquirrelTemp\\` + installer + `)$`
+	return `(?i)(?:` + browserPath + `|\\AppData\\Local\\(?:` + names() + `\\(?:Update\.exe|` + installer + `|app-[^\\]+\\(?:` + desktop + `|` + helpers + `|` + modules + `))|SquirrelTemp\\` + installer + `))$`
 }
+
+// The dedicated browser is deliberately separate from all ordinary browser
+// installations. Only direct children of this opt-in root qualify. WFP
+// discovery independently checks Known Folder resolution and directory ACLs.
+const browserPath = `^[A-Za-z]:\\Program Files\\AuraSplitTR-Browser\\[^\\/:]+\.exe`
+const BrowserClass = "dedicated-browser"
+
+var browserMatcher = regexp.MustCompile(`(?i)` + browserPath + `$`)
 
 var matcher = regexp.MustCompile(PathRegex())
 
@@ -61,6 +69,9 @@ func Exact(image string, entries []string) bool {
 func Class(p string) string {
 	if !Accepts(p) {
 		return ""
+	}
+	if browserMatcher.MatchString(Normalize(p)) {
+		return BrowserClass
 	}
 	n := path.Base(strings.ReplaceAll(Normalize(p), `\`, "/"))
 	if n == "update.exe" {

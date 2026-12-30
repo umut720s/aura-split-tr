@@ -174,3 +174,23 @@ func TestEnrollmentGenerationsRetireCutoffs(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserBlocksReadyWithoutExtendingCloseConsent(t *testing.T) {
+	exe := `C:\Program Files\AuraSplitTR-Browser\firefox.exe`
+	entries := []string{exe}
+	if CanCloseDiscord(exe, entries) {
+		t.Fatal("browser would be terminated by Discord consent")
+	}
+	g := &Gate{}
+	for _, p := range []Process{
+		{PID: 42, Image: exe, Started: time.Now().Add(-time.Hour)},
+		{PID: 43, Name: "FireFox.exe", Unresolved: true},
+	} {
+		if ok, why := g.Check(fakeSource{procs: []Process{p}}, entries); ok {
+			t.Fatal(why)
+		}
+	}
+	if ok, why := g.Check(fakeSource{}, entries); !ok {
+		t.Fatal(why)
+	}
+}

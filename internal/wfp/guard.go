@@ -161,6 +161,25 @@ func canonicalPaths(paths []string) []string {
 	return normalizePaths(out)
 }
 
+// A retained browser block is never proof that the opt-in directory, ACLs
+// and resolver policy still pass discovery. Keep desktop permissions
+// independent of a browser outage, including during an add-only pass.
+func trustedBrowserSubset(paths, discovered []string, complete bool) []string {
+	trusted := make(map[string]bool)
+	if complete {
+		for _, path := range discovered {
+			trusted[strings.ToLower(path)] = true
+		}
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if manifest.Class(path) != manifest.BrowserClass || trusted[strings.ToLower(path)] {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
 func (g *Guard) retireOldFlowsLocked() {
 	g.oldFlowsComplete = false
 	if g.CheckOldFlows != nil {
@@ -383,7 +402,20 @@ func (g *Guard) Reconcile() error {
 	mode := Authoritative
 	if derr != nil {
 		mode = AddOnly
-		g.log("WARN", "wfp: Discord discovery incomplete, adding only (no filter is removed): "+derr.Error())
+		g.log("WARN", "wfp: incomplete discovery, no persistent block will be pruned: "+derr.Error())
+	}
+	// Narrow a live permit before attempting any write. A later Apply
+	// failure cannot leave a previously trusted browser enabled.
+	if g.tunnel && len(g.permits) != 0 {
+		active := g.permitPathsLocked()
+		keep := trustedBrowserSubset(active, want, derr == nil)
+		if len(keep) != len(active) {
+			if err := VerifyPolicy(g.policy, keep); err != nil {
+				g.revokeUnverifiedLocked()
+			} else {
+				g.syncPermitLocked(keep)
+			}
+		}
 	}
 
 	// New paths must acquire a committed persistent block before a permit.
@@ -398,7 +430,7 @@ func (g *Guard) Reconcile() error {
 	}
 	g.applied = true
 	g.inventory = want
-	g.covered = res.Covered
+	g.covered = trustedBrowserSubset(res.Covered, want, derr == nil)
 	g.unresolved = len(res.Unresolved)
 	g.overBudget = len(res.OverBudget)
 	g.lastErr = ""
@@ -413,7 +445,7 @@ func (g *Guard) Reconcile() error {
 		reasons = append(reasons, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
 			len(inc.OverBudget), MaxPolicyApps, MaxPolicyAppsPerProfile))
 	}
-	readErr := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), res.Covered...)))
+	readErr := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), g.covered...)))
 	if readErr != nil {
 		reasons = append(reasons, "Kalıcı politikanın dört ALE katmanı okunamadı: "+readErr.Error())
 	}

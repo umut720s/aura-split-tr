@@ -16,9 +16,11 @@ import (
 )
 
 const (
-	testDesktop   = `C:\Users\u\AppData\Local\Discord\app-1.0.1\Discord.exe`
-	testBrowser   = `C:\Program Files\Brave\brave.exe`
-	testDNSClient = `C:\Windows\System32\svchost.exe`
+	testDedicatedBrowser = `C:\Program Files\AuraSplitTR-Browser\firefox.exe`
+	testOrdinaryBrowser  = `C:\Program Files\Mozilla Firefox\firefox.exe`
+	testDesktop          = `C:\Users\u\AppData\Local\Discord\app-1.0.1\Discord.exe`
+	testBrowser          = `C:\Program Files\Brave\brave.exe`
+	testDNSClient        = `C:\Windows\System32\svchost.exe`
 )
 
 func testOwner(path string) *adapter.ConnectionOwner {
@@ -89,6 +91,14 @@ func TestUnknownOwnerNeverDirect(t *testing.T) {
 			{"extra basename near match", "tcp", public, "", testOwner(`C:\bin\client2.exe`), TagDirect},
 			{"basename near match", "tcp", public, "", testOwner(`C:\bin\NotDiscord.exe`), TagDirect},
 			{"browser", "tcp", public, "", testOwner(testBrowser), TagDirect},
+			{"dedicated unlisted", "tcp", public, "unlisted.example", testOwner(testDedicatedBrowser), protected},
+			{"dedicated QUIC", "udp", public, "", testOwner(testDedicatedBrowser), protected},
+			{"dedicated IPv6", "udp", "[2001:db8::9]:443", "", testOwner(testDedicatedBrowser), protected},
+			{"dedicated LAN", "tcp", lan, "", testOwner(testDedicatedBrowser), "reject"},
+			{"dedicated helper", "tcp", public, "", testOwner(`C:\Program Files\AuraSplitTR-Browser\updater.exe`), protected},
+			{"other Firefox", "tcp", public, "unlisted.example", testOwner(testOrdinaryBrowser), TagDirect},
+			{"sibling browser path", "udp", public, "", testOwner(`C:\Program Files\AuraSplitTR-Browser2\firefox.exe`), TagDirect},
+			{"user browser path", "tcp", public, "", testOwner(`C:\Users\u\AuraSplitTR-Browser\firefox.exe`), TagDirect},
 			{"browser DNS mapping", "tcp", public, "cdn.discordapp.com", testOwner(testBrowser), protected},
 			{"mixed case absolute", "udp", public, "UpDaTes.Discord.COM.", testOwner(testBrowser), protected},
 			{"absolute shared host", "tcp", public, DiscordHosts[0] + ".", testOwner(testBrowser), protected},
@@ -152,6 +162,8 @@ func TestInterceptedDNSPolicy(t *testing.T) {
 			{"client service unrelated", TagTun, "unrelated.example", 1, testOwner(testDNSClient), TagDNSLocal},
 			{"client service shared zone", TagTun, "storage.googleapis.com", 1, testOwner(testDNSClient), TagDNSLocal},
 			{"attachment", TagTun, DiscordHosts[0], 1, testOwner(testBrowser), protected},
+			{"dedicated DNS", TagTun, "unlisted.example", 1, testOwner(testDedicatedBrowser), protected},
+			{"ordinary Firefox", TagTun, "unlisted.example", 1, testOwner(testOrdinaryBrowser), TagDNSLocal},
 			{"custom DNS", TagTun, "unlisted.example", 1, testOwner(testDesktop), protected},
 			{"basename", TagTun, "unlisted.example", 1, testOwner(`C:\bin\DISCORD.EXE`), protected},
 			{"unknown", TagTun, "unlisted.example", 1, nil, protected},

@@ -7,9 +7,9 @@
 //     always below sing-tun's dynamic sublayer at 0xFFFF);
 //   - persistent filters, per Discord application ID and per layer
 //     (ALE_AUTH_CONNECT_V4/V6, ALE_AUTH_RECV_ACCEPT_V4/V6):
-//     weight 15 PERMIT for loopback traffic, weight 1 BLOCK for everything
-//     else. Readiness must be rechecked after each BFE restart. Each one
-//     records the executable path in its provider data;
+//     weight 15 PERMIT for Discord loopback traffic (never for a dedicated
+//     browser), weight 1 BLOCK for everything else. Recheck after each BFE
+//     restart. Each one records the executable path in its provider data;
 //   - dynamic filters (a FWPM_SESSION_FLAG_DYNAMIC session owned by the
 //     running service): weight 10 PERMIT per application ID when the local
 //     interface is the AuraSplit TUN. They vanish when the session handle is
@@ -27,9 +27,9 @@
 // Persistent filters have deterministic keys derived from (kind, layer,
 // app ID). Reconciliation enumerates the provider's filters inside the
 // same read-write transaction that changes them, so the snapshot and the
-// diff cannot be overtaken by another session. Deletions are only ever
-// made by an authoritative Apply (complete discovery, every path resolved)
-// and never for a filter whose recorded executable still exists on disk.
+// diff cannot be overtaken by another session. Stale blocks are removed
+// only by an authoritative Apply, after repeated absence observations.
+// Invalid grants can be revoked and drift repaired on any pass.
 // Dynamic filters get keys from BFE, so an overlapping replacement session
 // never collides with the old one.
 //
@@ -48,6 +48,9 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
+
+	"aurasplit/internal/manifest"
 )
 
 // Key is a GUID with the in-memory layout of the Windows GUID structure.
@@ -256,7 +259,7 @@ type backend interface {
 type ApplyMode int
 
 const (
-	// AddOnly adds missing filters and never deletes one. It is used
+	// AddOnly adds missing filters and never prunes a block. It is used
 	// whenever the inventory may be incomplete (discovery error, cap hit,
 	// first start with an unreadable profile).
 	AddOnly ApplyMode = iota
@@ -369,10 +372,21 @@ type Firewall struct {
 	Logf func(level, msg string)
 	// lstat checks whether a path exists (nil: os.Lstat); tests replace it.
 	lstat func(string) error
+	// A staged update may briefly remove a known executable. An interrupted
+	// discovery or a new process restarts the observation window.
+	now        func() time.Time
+	pruneGrace time.Duration
+	absent     map[string]absence
 }
 
+type absence struct {
+	first, last time.Time
+}
+
+const defaultPruneGrace = 3 * DefaultRescanInterval
+
 // New returns a Firewall on the real WFP backend (Windows only).
-func New() *Firewall { return &Firewall{b: platformBackend()} }
+func New() *Firewall { return &Firewall{b: platformBackend(), pruneGrace: defaultPruneGrace} }
 
 type app struct {
 	path string
@@ -452,18 +466,20 @@ func filterKey(kind string, l Layer, appID []byte) Key {
 func persistentFilters(apps []app) []Filter {
 	var out []Filter
 	for _, a := range apps {
+		loopback := manifest.Class(a.path) != manifest.BrowserClass
 		for _, l := range Layers {
-			out = append(out,
-				Filter{
+			if loopback {
+				out = append(out, Filter{
 					Key: filterKey("loopback-permit", l, a.id), Name: "AURA Split TR: Discord loopback permit",
 					Layer: l, Action: ActionPermit, Weight: WeightLoopbackPermit, Persistent: true,
 					AppID: a.id, Path: a.path, Loopback: true,
-				},
-				Filter{
-					Key: filterKey("block", l, a.id), Name: "AURA Split TR: Discord block (fail-closed)",
-					Layer: l, Action: ActionBlock, Weight: WeightBlock, Persistent: true,
-					AppID: a.id, Path: a.path,
 				})
+			}
+			out = append(out, Filter{
+				Key: filterKey("block", l, a.id), Name: "AURA Split TR: Discord block (fail-closed)",
+				Layer: l, Action: ActionBlock, Weight: WeightBlock, Persistent: true,
+				AppID: a.id, Path: a.path,
+			})
 		}
 	}
 	return out
@@ -552,10 +568,13 @@ func inTxn(s session, fn func() error) error {
 func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 	lifecycleMu.Lock()
 	defer lifecycleMu.Unlock()
+	previous := f.absent
+	f.absent = nil // a failed pass cannot advance the observation window
+	absent := make(map[string]absence)
 	r := f.resolve(paths)
 	prune := mode == Authoritative && len(r.unresolved) == 0
 	if mode == Authoritative && !prune {
-		f.logf("WARN", "wfp: unresolved executables, no filter is removed in this pass")
+		f.logf("WARN", "wfp: unresolved executables, no persistent block is pruned in this pass")
 	}
 	s, err := f.b.Open(false)
 	if err != nil {
@@ -582,45 +601,80 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 				return fmt.Errorf("wfp: list filters: %w", err)
 			}
 		}
-		// split separates stale filters into deletable and kept ones:
-		// never remove a block whose executable still exists, and nothing
-		// at all unless the inventory is authoritative.
-		split := func(stale []FilterRecord) (del []uint64, kept []FilterRecord) {
-			for _, rec := range stale {
-				if prune && (rec.Path == "" || !f.exists(rec.Path)) {
-					del = append(del, rec.ID)
-					continue
+		requested := persistentFilters(r.apps)
+		requestedPaths := make(map[Key]string, len(requested))
+		for _, rule := range requested {
+			requestedPaths[rule.Key] = rule.Path
+		}
+		_, stale, _ := diff(existing, requested)
+		// Identify obsolete loopback grants by AppID even if their
+		// provider-data path was changed.
+		noLoopback := make(map[string]bool)
+		for _, a := range r.apps {
+			if manifest.Class(a.path) == manifest.BrowserClass {
+				noLoopback[string(a.id)] = true
+			}
+		}
+		clock := f.now
+		if clock == nil {
+			clock = time.Now
+		}
+		now := clock()
+		deleted := make(map[uint64]bool)
+		missing := make(map[string]bool)
+		var kept []FilterRecord
+		for _, rec := range stale {
+			if rec.Action == ActionPermit && (!rec.validLoopback() || noLoopback[string(rec.AppID)]) {
+				deleted[rec.ID] = true
+				continue
+			}
+			key := strings.ToLower(rec.Path)
+			if _, checked := missing[key]; !checked && prune && key != "" {
+				missing[key] = !f.exists(rec.Path)
+			}
+			if missing[key] {
+				seen := previous[key]
+				if seen.first.IsZero() || now.Sub(seen.last) > 2*DefaultRescanInterval {
+					seen.first = now
 				}
-				kept = append(kept, rec)
+				seen.last = now
+				if now.Sub(seen.first) >= f.pruneGrace {
+					deleted[rec.ID] = true
+				} else {
+					// Retain these blocks but never grant a dynamic permit
+					// to a path that no longer exists.
+					absent[key] = seen
+				}
+				continue
 			}
-			return del, kept
+			kept = append(kept, rec)
 		}
-		present := map[Key]bool{}
-		for _, rec := range existing {
-			if rec.Persistent {
-				present[rec.Key] = true
-			}
-		}
-		_, stale, _ := diff(existing, persistentFilters(r.apps))
-		del, kept := split(stale)
 
 		// Budget: every executable that keeps a persistent block counts
 		// first (also beyond the budget: nothing is removed to make room),
 		// then new executables are admitted while the budget allows.
-		deleted := make(map[uint64]bool, len(del))
-		for _, id := range del {
-			deleted[id] = true
-		}
 		b := newBudget()
+		// A missing V4 connect block must not free a budget slot. Count
+		// each existing path once, even if only one of its rules survived.
+		present := map[string]bool{}
 		for _, rec := range existing {
-			if rec.Persistent && rec.Action == ActionBlock && rec.Layer == LayerConnectV4 && !deleted[rec.ID] {
-				b.count(rec.Path)
+			if !rec.Persistent || deleted[rec.ID] {
+				continue
+			}
+			path := requestedPaths[rec.Key]
+			if path == "" {
+				path = rec.Path
+			}
+			key := strings.ToLower(path)
+			if !present[key] {
+				present[key] = true
+				b.count(path)
 			}
 		}
 		over = nil
 		apps := make([]app, 0, len(r.apps))
 		for _, a := range r.apps {
-			if present[filterKey("block", LayerConnectV4, a.id)] || b.take(a.path) {
+			if present[strings.ToLower(a.path)] || b.take(a.path) {
 				apps = append(apps, a)
 				continue
 			}
@@ -629,12 +683,24 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 		if len(over) > 0 {
 			f.logf("WARN", fmt.Sprintf("wfp: policy budget exhausted, %d executable(s) not added", len(over)))
 		}
-		// Kept filters that BFE reports disabled are re-created from their
-		// recorded path (they already count against the budget).
-		var revive []string
+		// Baseline paths can be absent from a partial scan. A disabled,
+		// missing or drifted rule there still needs repair, and a single
+		// surviving block is not complete coverage.
+		baseline := make(persistentIndex, len(kept))
+		candidates := map[string]app{}
 		for _, rec := range kept {
-			if rec.Disabled && rec.Path != "" {
-				revive = append(revive, rec.Path)
+			baseline[rec.Key] = rec
+			if rec.Path != "" {
+				candidates[strings.ToLower(rec.Path)] = app{path: rec.Path, id: rec.AppID}
+			}
+		}
+		covered := make([]string, 0, len(candidates)+len(apps))
+		var revive []string
+		for _, a := range candidates {
+			if baseline.verify(a) != nil {
+				revive = append(revive, a.path)
+			} else {
+				covered = append(covered, a.path)
 			}
 		}
 		extraUnresolved, extraErrs = nil, nil
@@ -645,16 +711,14 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 		}
 
 		add, stale, redo := diff(existing, persistentFilters(apps))
-		del, kept = split(stale)
-		covered := make([]string, 0, len(apps))
+		var del []FilterRecord
+		for _, rec := range stale {
+			if deleted[rec.ID] {
+				del = append(del, rec)
+			}
+		}
 		for _, a := range apps {
 			covered = append(covered, a.path)
-		}
-		for _, rec := range kept {
-			// A disabled block enforces nothing and is not coverage.
-			if rec.Action == ActionBlock && rec.Path != "" && !rec.Disabled {
-				covered = append(covered, rec.Path)
-			}
 		}
 		res.Covered = normalizePaths(covered)
 		if hasP && hasS && len(add) == 0 && len(del) == 0 && len(redo) == 0 {
@@ -681,9 +745,12 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 				return fmt.Errorf("wfp: add filter (%s): %w", add[i].Layer, err)
 			}
 		}
-		for _, id := range del {
-			if err := s.DeleteFilter(id); err != nil {
-				return fmt.Errorf("wfp: delete stale filter %d: %w", id, err)
+		for _, rec := range del {
+			if rec.Action != ActionPermit && f.exists(rec.Path) {
+				return errors.New("wfp: executable returned while pruning, retrying")
+			}
+			if err := s.DeleteFilter(rec.ID); err != nil {
+				return fmt.Errorf("wfp: delete stale filter %d: %w", rec.ID, err)
 			}
 		}
 		return nil
@@ -693,6 +760,9 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 	}
 	res.Unresolved = normalizePaths(append(append([]string(nil), r.unresolved...), extraUnresolved...))
 	res.OverBudget = over
+	if prune && len(res.Unresolved) == 0 {
+		f.absent = absent
+	}
 	return res, incompleteErr(res.Unresolved, over, append(append([]error(nil), r.errs...), extraErrs...))
 }
 
@@ -825,6 +895,9 @@ func (f *Firewall) Installed() (bool, int, error) {
 	}
 	n := 0
 	for _, path := range normalizePaths(paths) {
+		if !f.exists(path) {
+			continue
+		}
 		id, err := f.b.AppID(path)
 		if err == nil && idx.verify(app{path: path, id: id}) == nil {
 			n++

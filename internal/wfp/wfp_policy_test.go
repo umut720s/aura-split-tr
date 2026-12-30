@@ -259,7 +259,7 @@ func appFilters(b *fakeBackend, path string) int {
 
 func TestApplyCreatesProviderSublayerAndFilters(t *testing.T) {
 	b := newFake()
-	fw := &Firewall{b: b}
+	fw := &Firewall{b: b, lstat: existsAll}
 	paths := []string{`C:\u\a\Discord\Update.exe`, `C:\u\a\Discord\app-1\Discord.exe`}
 	res := mustApply(t, fw, paths, Authoritative)
 	if !b.bfe.provider || !b.bfe.sublayer {

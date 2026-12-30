@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"aurasplit/internal/engine"
+	"aurasplit/internal/manifest"
 	"aurasplit/internal/oldflow"
 	"aurasplit/internal/service"
 )
@@ -24,7 +25,13 @@ func livePolicyReady(ts tunnelState) bool {
 		return false
 	}
 	found, err := discoverDiscord()
-	if err != nil || len(found) != ts.Protection.Apps || len(found) != ts.Protection.PermitApps {
+	eligible := 0
+	for _, app := range found {
+		if manifest.Accepts(app) {
+			eligible++
+		}
+	}
+	if err != nil || len(found) != ts.Protection.Apps || eligible != ts.Protection.PermitApps {
 		return false
 	}
 	luid, err := tunnelLUID(engine.TunInterfaceName)
@@ -42,13 +49,13 @@ var startupProcesses = func(entries []string) ([]oldflow.Process, error) {
 // finishProtectionStart waits for a fresh service-owned contract, not SCM RUNNING.
 // Only this interactive path may request consent to terminate Discord processes.
 func finishProtectionStart(timeout time.Duration) int {
-	fmt.Println("Eski IPv6 TCP/UDP akışları kalabilir. Sistem tepsisinden Discord'dan tamamen çıkın; kapı tamamlandıktan sonra yeniden açın.")
+	fmt.Println("Eski IPv6 TCP/UDP akışları kalabilir. Sistem tepsisinden Discord'dan tamamen çıkın; varsa özel tarayıcıyı da kapatın. Durumu kontrol ettikten sonra yeniden açın.")
 	manifest, err := discoverDiscord()
 	if err == nil && len(manifest) > 0 {
 		procs, perr := startupProcesses(manifest)
 		pending := perr != nil
 		for _, p := range procs {
-			pending = pending || oldflow.Matches(p.Image, manifest)
+			pending = pending || oldflow.CanCloseDiscord(p.Image, manifest)
 		}
 		if pending && !inputAllowed() {
 			inputGuidance()
@@ -66,7 +73,7 @@ func finishProtectionStart(timeout time.Duration) int {
 		ts, rerr := readState()
 		if err == nil && st == service.StateRunning && rerr == nil && stateValid(ts, pid, time.Now(), processStartOf) && livePolicyReady(ts) {
 			fmt.Println("PROTECTION_READY: EVET — manifest politikası, readback, tünel izni ve eski akış kapısı tamamlandı.")
-			fmt.Println("Tarayıcı Discord ve DNS: en iyi çaba; kalıcı fail-closed yok. VPN bağlantısı ayrı probe sonucudur.")
+			fmt.Println("Normal tarayıcı ve sistem DNS koruması sınırlıdır. Özel tarayıcı için status çıktısında dedicated-browser kaydını kontrol edin. VPN bağlantısı ayrı probe sonucudur.")
 			return 0
 		}
 		if time.Now().After(deadline) {
