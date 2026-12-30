@@ -214,13 +214,13 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 		if prot.Complete && !liveCoverage {
 			add("  Kapsam:                  DOĞRULANAMADI — canlı WFP kaydı, manifest ve tünel izni birlikte doğrulanamadı.")
 		} else if prot.Complete {
-			add("  Kapsam:                  TAM — bulunan %d Discord programının tümü engelleniyor (yalnızca bulunanlar)", prot.Apps)
+			add("  Kapsam:                  TAM — bulunan %d program için kalıcı kurallar ve tünel izinleri denetlendi", prot.Apps)
 		} else {
 			reason := prot.Incomplete
 			if reason == "" {
 				reason = "bulma tamamlanmadı"
 			}
-			add("  Kapsam:                  EKSİK — %s; yalnızca %d program fail-closed, hiçbir kural silinmedi, yeniden deneniyor", reason, prot.Apps)
+			add("  Kapsam:                  EKSİK — %s. Hizmet %d program bildirdi, yeniden deneniyor", reason, prot.Apps)
 		}
 	}
 	if prot != nil && prot.Error != "" {
@@ -310,7 +310,7 @@ func cmdStartMSI() int {
 		fmt.Println("Uyarı: hizmet başlatılamadı:", err)
 		return 0
 	}
-	fmt.Println("Hizmet çalışıyor.")
+	fmt.Println("Hizmet çalışıyor. Koruma durumunu ayrıca denetleyin.")
 	return 0
 }
 
@@ -326,14 +326,27 @@ func cmdStop() int {
 		return 1
 	}
 	fmt.Println("Hizmet durduruldu.")
-	if installed, _, err := policyInstalled(); err == nil && installed {
-		fmt.Println("Discord ENGELLİ kalır (fail-closed): tünel çalışmadığı için Discord hiçbir yere bağlanamaz.")
-		fmt.Println("Tekrar tünelden kullanmak için:      aurasplit.exe start")
-		fmt.Println("Doğrudan bağlantıya izin vermek için: aurasplit.exe disable")
-	} else {
-		fmt.Println("Kalıcı engelleme kuralı bulunamadı; Discord doğrudan bağlantıyı kullanır.")
+	installed, n, err := policyInstalled()
+	fmt.Println(stoppedPolicyMessage(installed, n, err))
+	if err != nil {
+		return 1
+	}
+	if installed {
+		fmt.Println("Tüneli yeniden başlatmak için aurasplit.exe start komutunu kullanın.")
+		fmt.Println("Engelleri kaldırmak için aurasplit.exe disable komutunu kullanın.")
 	}
 	return 0
+}
+
+func stoppedPolicyMessage(installed bool, n int, err error) string {
+	switch {
+	case err != nil:
+		return "Kalıcı WFP kuralları okunamadı. Kapsam bilinmiyor. Yönetici olarak status ile denetleyin."
+	case !installed || n <= 0:
+		return "Doğrulanan kalıcı program engeli yok. Discord doğrudan bağlanabilir."
+	default:
+		return fmt.Sprintf("%d program yolu için kalıcı WFP engeli doğrulandı. Eski bağlantılar, diğer yollar ve sistem DNS sorguları doğrudan çıkabilir.", n)
+	}
 }
 
 func cmdRestart() int {
@@ -346,7 +359,7 @@ func cmdRestart() int {
 		return 1
 	}
 	fmt.Println("Hizmet yeniden başlatıldı.")
-	return 0
+	return finishProtectionStart(setupStartTimeout)
 }
 
 // cmdDisable stops the service, keeps it from starting at boot and
@@ -434,7 +447,7 @@ Kaldırma; Discord engelleme kurallarını (WFP), hizmeti, programı ve
 ya da klasör güvenilir değilse hiçbir şey silinmez; klasör elle incelemeniz
 için bırakılır. Ardından Discord doğrudan bağlantıyı kullanır.
 
-Yalnızca Discord'u hemen doğrudan bağlantıya döndürmek için:
+Kalıcı uygulama engellerini kaldırmak için
   aurasplit.exe recover`)
 	return 1
 }
@@ -502,7 +515,7 @@ func cmdRun(debug bool) int {
 		fail("Tünel çalıştırılamadı.", err)
 		return 1
 	}
-	fmt.Println("Durduruldu. Kalıcı kurallar yüklüyse Discord şimdi engellidir; hizmeti başlatın: aurasplit.exe start")
+	fmt.Println("Durduruldu. Kapsamı status ile denetleyin. Hizmeti başlatmak için aurasplit.exe start komutunu kullanın.")
 	return 0
 }
 

@@ -94,7 +94,7 @@
     <Property Id="ARPNOMODIFY" Value="1" />
     <Icon Id="AuraIcon" SourceFile="$(DocDir)\assets\aura.ico" />
     <Property Id="ARPPRODUCTICON" Value="AuraIcon" />
-    <Property Id="ARPCOMMENTS" Value="Yalnızca Discord trafiğini WireGuard tünelinden geçirir." />
+    <Property Id="ARPCOMMENTS" Value="Discord için deneysel WireGuard tüneli ve uygulama bazlı engelleme." />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="AuraSplitTR" />
@@ -153,7 +153,7 @@
       <ServiceInstall Id="AuraSplitService"
                       Name="AuraSplitTR"
                       DisplayName="AURA Split TR (Discord tunnel)"
-                      Description="Routes only Discord (app and updater) traffic through a WireGuard tunnel."
+                      Description="Routes Discord via WireGuard. Unidentified flows and the optional dedicated browser may also use the tunnel."
                       Type="ownProcess"
                       Start="demand"
                       ErrorControl="normal"

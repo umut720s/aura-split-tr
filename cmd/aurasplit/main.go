@@ -1,7 +1,7 @@
 //go:build windows
 
 // Command aurasplit is the AURA Split TR command-line tool and Windows
-// service binary. It routes only Discord (and its updater) through a
+// service binary. It routes Discord (and its updater) through a
 // WireGuard tunnel; everything else stays on the direct connection.
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -219,7 +219,8 @@ func withAdmin(args []string, elevated bool, fn func() int) int {
 
 func printHelp() {
 	fmt.Printf(`AURA Split TR %s
-Yalnızca Discord trafiğini VPN (WireGuard) tünelinden geçirir; geri kalan her şey doğrudan bağlantıyı kullanır.
+Discord için WireGuard tüneli kullanır. Sahibi belirlenemeyen trafik ve
+ayrı tarayıcı kurulumu da etkilenebilir. Sistem DNS koruması sınırlıdır.
 
 Kullanım: aurasplit.exe <komut>
 
@@ -231,11 +232,11 @@ Komutlar:
              (yalnızca kurulu kopyadan; Başlat menüsü: "AURA Split TR - Yapılandır")
   status     Hizmet ve tünel durumunu göster
   start      Hizmeti başlat (açılışta otomatik başlatmayı da açar)
-  stop       Hizmeti durdur — Discord ENGELLİ kalır (fail-closed)
+  stop       Hizmeti durdur ve doğrulanabilen kalıcı engelleri göster
   restart    Hizmeti yeniden başlat
-  disable    Hizmeti durdur ve Discord engelleme kurallarını kaldır
+  disable    Hizmeti durdur ve kayıtlı program engellerini kaldır
              (Discord VPN olmadan DOĞRUDAN bağlanır; onay ister)
-  recover    Kurtarma: engelleme kurallarını her durumda kaldır ve hizmeti durdur
+  recover    Kurtarma: hizmeti durdurmayı ve kuralları kaldırmayı dene
              (profil bozuk olsa da çalışır)
   uninstall  Windows üzerinden (MSI) nasıl kaldırılacağını gösterir
   run        Ön planda çalıştır (hata ayıklama; günlük konsola yazılır, Ctrl+C ile çık)

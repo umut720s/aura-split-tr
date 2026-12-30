@@ -23,7 +23,7 @@ import (
 
 const (
 	DisplayName = "AURA Split TR (Discord tunnel)"
-	Description = "Routes only Discord (app and updater) traffic through a WireGuard tunnel."
+	Description = "Routes Discord via WireGuard. Unidentified flows and the optional dedicated browser may also use the tunnel."
 
 	// Status strings. They always contain the English keyword so callers
 	// can match on it ("running", "stopped").

@@ -131,8 +131,9 @@ func TestIsNotInstalled(t *testing.T) {
 		want bool
 	}{
 		{nil, false},
-		{errors.New("service does not exist: not installed (kurulu değil)"), true},
-		{errors.New("open service: The specified service does not exist as an installed service. (1060)"), true},
+		{service.ErrNotInstalled, true},
+		{errors.New("service does not exist: not installed (kurulu değil)"), false},
+		{errors.New("open service: The specified service does not exist as an installed service. (1060)"), false},
 		{errors.New("access denied"), false},
 	} {
 		if got := isNotInstalled(c.err); got != c.want {
@@ -201,5 +202,24 @@ func TestSplitArgs(t *testing.T) {
 	}
 	if _, elevated := splitArgs([]string{"status"}); elevated {
 		t.Fatal("elevated without flag")
+	}
+}
+
+func TestStoppedScopeIsNotUniversal(t *testing.T) {
+	for _, tc := range []struct {
+		installed bool
+		n         int
+		err       error
+		want      string
+	}{
+		{true, 2, nil, "2 program yolu"},
+		{true, 0, nil, "doğrudan bağlanabilir"},
+		{false, 0, nil, "doğrudan bağlanabilir"},
+		{true, 2, errors.New("denied"), "bilinmiyor"},
+	} {
+		got := stoppedPolicyMessage(tc.installed, tc.n, tc.err)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "hiçbir yere") {
+			t.Fatal(got)
+		}
 	}
 }

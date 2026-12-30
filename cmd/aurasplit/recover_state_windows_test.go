@@ -3,6 +3,7 @@
 package main
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"reflect"
@@ -44,7 +45,7 @@ func TestRecoverStateRoundTrip(t *testing.T) {
 						t.Fatalf("unexpected restore: %v %v", paths, mode)
 					}
 					calls = append(calls, "policy")
-					return wfp.ApplyResult{}, nil
+					return wfp.ApplyResult{Covered: paths}, nil
 				},
 			}
 			if err := saveRecoverState(ops); err != nil {
@@ -178,7 +179,7 @@ func TestRestorePolicyWithoutProfileOrService(t *testing.T) {
 					t.Fatalf("unexpected inventory/mode: %v %v", paths, mode)
 				}
 				applied = true
-				return wfp.ApplyResult{}, nil
+				return wfp.ApplyResult{Covered: paths}, nil
 			},
 		}
 		if err := saveRecoverState(ops); err != nil {
@@ -218,5 +219,18 @@ func TestRollbackDisabledStoppedWithoutPolicy(t *testing.T) {
 	}
 	if typ != service.StartDisabled || running {
 		t.Fatalf("restored %d/%v", typ, running)
+	}
+}
+
+func TestRollbackRejectsSkippedPath(t *testing.T) {
+	state := recoverState{Version: 2, PolicyInstalled: true, ProtectedPaths: []string{"one", "two"}}
+	ops := recoverStateOps{
+		read: func() ([]byte, error) { return json.Marshal(state) },
+		apply: func([]string, wfp.ApplyMode) (wfp.ApplyResult, error) {
+			return wfp.ApplyResult{Covered: []string{"one", "other"}}, nil
+		},
+	}
+	if restoreRecoverState(ops) == nil {
+		t.Fatal("same count but missing recorded path was accepted")
 	}
 }
