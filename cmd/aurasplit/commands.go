@@ -56,6 +56,9 @@ func cmdStatus() int {
 		in.policyFromState = true
 	}
 
+	if in.state != nil && protectionReady(*in.state) && in.policyKnown && in.policyInstalled && !in.policyFromState {
+		in.policyVerified = livePolicyReady(*in.state)
+	}
 	fmt.Println("Hizmet:  ", paths.ServiceName)
 	for _, l := range describeStatus(in, time.Local) {
 		fmt.Println(l)
@@ -88,6 +91,7 @@ type statusInput struct {
 	policyInstalled bool
 	policyApps      int
 	policyFromState bool
+	policyVerified  bool // fresh manifest, block AND actual tunnel-permit readback
 }
 
 func yesNo(b bool) string {
@@ -181,7 +185,9 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 	// The permit is only claimed for what it covers: a partial or failed
 	// permit is shown as such.
 	permitFull := permit && prot.PermitComplete
-	ready := tunnel && ts != nil && protectionReady(*ts) && (!in.policyKnown || in.policyInstalled)
+	liveCoverage := prot != nil && in.policyKnown && in.policyInstalled && !in.policyFromState &&
+		in.policyVerified && prot.Apps > 0 && in.policyApps == prot.Apps
+	ready := tunnel && ts != nil && protectionReady(*ts) && liveCoverage
 	switch {
 	case !in.policyKnown:
 		add("PROTECTION_ACTIVE:         bilinmiyor (WFP okunamadı; yönetici olarak çalıştırın)")
@@ -192,6 +198,8 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 		}
 		permitText := "kapalı"
 		switch {
+		case permitFull && !liveCoverage:
+			permitText = "hizmet açık bildirdi, canlı doğrulama eksik"
 		case permitFull:
 			permitText = fmt.Sprintf("açık (%d program)", prot.PermitApps)
 		case permit:
@@ -203,7 +211,9 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 		add("PROTECTION_ACTIVE:         HAYIR — kalıcı WFP politikası yok")
 	}
 	if prot != nil && prot.Applied {
-		if prot.Complete {
+		if prot.Complete && !liveCoverage {
+			add("  Kapsam:                  DOĞRULANAMADI — canlı WFP kaydı, manifest ve tünel izni birlikte doğrulanamadı.")
+		} else if prot.Complete {
 			add("  Kapsam:                  TAM — bulunan %d Discord programının tümü engelleniyor (yalnızca bulunanlar)", prot.Apps)
 		} else {
 			reason := prot.Incomplete

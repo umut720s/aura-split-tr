@@ -14,7 +14,25 @@ import (
 
 func protectionReady(ts tunnelState) bool {
 	p := ts.Protection
-	return ts.State == string(engine.StateTunnelStarted) && p != nil && p.Ready && p.Applied && p.Complete && !p.PendingEnrollment && !p.PendingPermitClosure && p.Permit && p.PermitComplete && p.OldFlowsComplete && p.Error == ""
+	return ts.State == string(engine.StateTunnelStarted) && p != nil && p.Apps > 0 && p.PermitApps > 0 && p.PermitApps <= p.Apps && p.Ready && p.Applied && p.Complete && !p.PendingEnrollment && !p.PendingPermitClosure && p.Permit && p.PermitComplete && p.OldFlowsComplete && p.Error == ""
+}
+
+// The service heartbeat can outlive a deleted filter or a recreated TUN.
+// A count alone cannot detect a substitution by a different application.
+func livePolicyReady(ts tunnelState) bool {
+	if !protectionReady(ts) {
+		return false
+	}
+	found, err := discoverDiscord()
+	if err != nil || len(found) != ts.Protection.Apps || len(found) != ts.Protection.PermitApps {
+		return false
+	}
+	luid, err := tunnelLUID(engine.TunInterfaceName)
+	if err != nil || luid == 0 {
+		return false
+	}
+	fw, ok := newPolicy().(interface{ VerifyTunnel([]string, uint64) error })
+	return ok && fw.VerifyTunnel(found, luid) == nil
 }
 
 var startupProcesses = func(entries []string) ([]oldflow.Process, error) {
@@ -46,7 +64,7 @@ func finishProtectionStart(timeout time.Duration) int {
 	for {
 		st, pid, err := service.StatusPID()
 		ts, rerr := readState()
-		if err == nil && st == service.StateRunning && rerr == nil && stateValid(ts, pid, time.Now(), processStartOf) && protectionReady(ts) {
+		if err == nil && st == service.StateRunning && rerr == nil && stateValid(ts, pid, time.Now(), processStartOf) && livePolicyReady(ts) {
 			fmt.Println("PROTECTION_READY: EVET — manifest politikası, readback, tünel izni ve eski akış kapısı tamamlandı.")
 			fmt.Println("Tarayıcı Discord ve DNS: en iyi çaba; kalıcı fail-closed yok. VPN bağlantısı ayrı probe sonucudur.")
 			return 0

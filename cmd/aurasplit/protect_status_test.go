@@ -216,8 +216,16 @@ func TestDescribeStatus(t *testing.T) {
 		want []string
 		not  []string
 	}{
-		{"all active", statusInput{scmState: "running", scmRunning: true, state: tunnel, policyKnown: true, policyInstalled: true, policyApps: 2},
+		{"all active", statusInput{scmState: "running", scmRunning: true, state: tunnel, policyKnown: true, policyInstalled: true, policyApps: 2, policyVerified: true},
 			[]string{"SERVICE_RUNNING:           EVET", "TUNNEL_INITIALIZED:        EVET", "VPN_CONNECTIVITY_VERIFIED", "PROTECTION_READY:          EVET", "tünel izni: açık (2 program)", "Kapsam:                  TAM"}, []string{"TÜNELDEN"}},
+		{"cached only", statusInput{scmRunning: true, state: tunnel, policyKnown: true, policyInstalled: true, policyApps: 2, policyFromState: true},
+			[]string{"PROTECTION_READY:          HAYIR", "DOĞRULANAMADI"}, []string{"Kapsam:                  TAM"}},
+		{"lost one app", statusInput{scmRunning: true, state: tunnel, policyKnown: true, policyInstalled: true, policyApps: 1, policyVerified: true},
+			[]string{"PROTECTION_READY:          HAYIR"}, []string{"Kapsam:                  TAM"}},
+		{"substitution with same count", statusInput{scmRunning: true, state: tunnel, policyKnown: true, policyInstalled: true, policyApps: 2},
+			[]string{"PROTECTION_READY:          HAYIR"}, []string{"Kapsam:                  TAM"}},
+		{"no live policy", statusInput{scmRunning: true, state: tunnel},
+			[]string{"PROTECTION_READY:          HAYIR"}, []string{"Kapsam:                  TAM"}},
 		{"incomplete coverage and partial permit", statusInput{scmState: "running", scmRunning: true, state: partial, policyKnown: true, policyInstalled: true, policyApps: 3},
 			[]string{"tünel izni: açık, EKSİK (2/3 program", "Kapsam:                  EKSİK", "unresolved", "PROTECTION_READY:          HAYIR"}, []string{"Kapsam:                  TAM", "TÜNELDEN"}},
 		{"stopped, policy installed", statusInput{scmState: "stopped", policyKnown: true, policyInstalled: true, policyApps: 2},
