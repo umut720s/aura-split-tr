@@ -25,10 +25,10 @@ with `-Strict` (used by the release workflow) a mismatch is an error. With
 Go's default `GOTOOLCHAIN=auto`, an *older* local Go automatically downloads
 the toolchain required by `go.mod`; a *newer* local Go builds with itself, so
 set it explicitly to reproduce a release, e.g.
-`$env:GOTOOLCHAIN = "go1.26.11"` (use the version from `go.mod`).
+`$env:GOTOOLCHAIN = "go1.26.12"` (use the version from `go.mod`).
 
 > **Maintainer note:** pin the toolchain explicitly with a `toolchain goX.Y.Z`
-> line in `go.mod` (e.g. `go mod edit -toolchain=go1.26.11`). The release
+> line in `go.mod` (e.g. `go mod edit -toolchain=go1.26.12`). The release
 > workflow (`actions/setup-go` with `go-version-file: go.mod`) and
 > `build.ps1 -Strict` then use exactly that version.
 
