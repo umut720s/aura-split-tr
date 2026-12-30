@@ -2,9 +2,11 @@
 
 # AURA Split TR
 
-> **Deneysel beta — v0.1.1-beta.** Masaüstü Discord'u, güncelleyicisini ve bilinen yardımcılarını Proton VPN, Cloudflare WARP veya standart bir WireGuard yapılandırması üzerinden yönlendirir; diğer uygulamalar doğrudan bağlantıyı kullanır. **Deneyseldir, exe/MSI imzasızdır ve bağımsız paket düzeyi doğrulaması yoktur. Riski size ait olmak üzere kullanın; üretime hazır değildir.** Kapsam sınırları aşağıdadır.
+> **Deneysel Windows projesi · Genel kullanıma hazır değil.** AURA Split TR, masaüstü Discord trafiğini Proton VPN, Cloudflare WARP veya tek eşli WireGuard üzerinden yönlendirmeyi amaçlar. Diğer programlar normalde kendi bağlantılarını kullanır.
+>
+> **Yayın durumu · 30 Aralık 2026** — Herkese açık tek paket [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Bilinen sızıntı riskleri nedeniyle hassas kullanım için önermiyoruz. v0.1.1-beta yayımlanmadı. Aşağıdaki özellikler kaynak ağacını anlatır. Eski MSI ve çalıştırılabilir dosyalar daha sonraki korumaları içermez.
 
-Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary) · [Sürüm notları](docs/RELEASE_NOTES_v0.1.1-beta.md)
+Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary) · [Yayımlanmamış sürüm notları](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
 ## Bilinen sınırlar
 
@@ -20,15 +22,17 @@ Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzer
 
 Ayrıntılar: [ağ izolasyonu denetimi](docs/audits/network_isolation_audit.md), [iyileştirme planı — P0 progress](docs/audits/security_remediation_plan.md#p0-progress), [R3/R4 canlı kayıtları](docs/testing/phase3_live_results_2026-11-22.md), [çoklu adaptör analizi](docs/audits/r3_multinic_analysis.md). Deneysel yayın kararı bu açıkları veya planın güvenlik kabul kapısını kapatmaz.
 
-## İndirme ve kurulum
+## Eski paketi izole test ortamında doğrulama
 
-1. [GitHub Releases](https://github.com/umut720s/aura-split-tr/releases) üzerinden `AuraSplitTR-0.1.1-beta-x64.msi` ve aynı sürümün `SHA256SUMS.txt` dosyasını indirin.
+Gerçek hesap veya özel anahtar kullanmayın. Bilinen sızıntılar nedeniyle ana bilgisayara kurulum önermiyoruz. Komutlar ve durum alanları kaynak sürümüne göre değişebilir.
+
+1. [GitHub Releases](https://github.com/umut720s/aura-split-tr/releases) üzerinden `AuraSplitTR-0.1.0-beta-x64.msi` ve aynı sürümün `SHA256SUMS.txt` dosyasını indirin.
 2. İndirme klasöründe PowerShell açın:
 
    ```powershell
-   (Get-FileHash .\AuraSplitTR-0.1.1-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
    Get-Content .\SHA256SUMS.txt
-   gh attestation verify .\AuraSplitTR-0.1.1-beta-x64.msi --repo umut720s/aura-split-tr
+   gh attestation verify .\AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
    ```
 
    Hash'i dosyanın ilgili satırıyla karşılaştırın; doğrulamalardan biri başarısızsa çalıştırmayın. Hash bütünlüğü, attestation derleme kaynağını denetler; bunlar güvenlik testi veya Authenticode imzası değildir. Ayrıntılar: [indirme doğrulaması](docs/BUILD.md#verifying-a-downloaded-release).
@@ -40,7 +44,7 @@ Ayrıntılar: [ağ izolasyonu denetimi](docs/audits/network_isolation_audit.md),
    - **Diğer WireGuard:** tek `[Peer]` içeren standart `.conf` seçin. `PostUp`/`PostDown` betikleri çalıştırılmaz; sağlayıcı uyumluluğu canlıda doğrulanmadı.
 6. `status` ile kontrol edin; ilk bağlantı 1–2 dakika sürebilir. Discord'u tepsiden tamamen kapatıp yeniden açın. `.conf` özel anahtar içerir: paylaşmayın; indirdiğiniz kopyayı ve Geri Dönüşüm Kutusu kopyasını silin.
 
-v0.1.1-beta MSI, v0.1.0-beta üzerine kurulabilir; önce kaldırmak gerekmez ve mevcut profil korunur. Dosya seçici açılmazsa **Yol olarak kopyala** ile yolu yapıştırın.
+Dosya seçici açılmazsa **Yol olarak kopyala** ile yolu yapıştırın.
 
 ## Kullanım ve kurtarma
 
@@ -87,9 +91,11 @@ Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM er
 
 ## English summary
 
-> **Experimental beta — v0.1.1-beta.** Routes desktop Discord, its updater and known helpers through Proton VPN, Cloudflare WARP or a standard WireGuard configuration; other apps use the direct connection. **Experimental, unsigned exe/MSI, and not independently packet-verified. Use at your own risk; not production-ready.** Coverage is limited as described below.
+> **Experimental Windows project · Not ready for general use.** AURA Split TR aims to route desktop Discord through Proton VPN, Cloudflare WARP or a single-peer WireGuard tunnel. Other applications normally use the direct connection.
+>
+> **Release status · 30 December 2026** — The only public package is [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Known leak risks make it unsuitable for sensitive use. v0.1.1-beta is unreleased. The following coverage describes the source tree. Older binaries lack subsequent protections.
 
-Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [Release notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
+Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [Unreleased notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
 ### Known limitations
 
@@ -105,19 +111,21 @@ Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [
 
 See the [isolation audit](docs/audits/network_isolation_audit.md), [remediation plan / P0 progress](docs/audits/security_remediation_plan.md#p0-progress), [R3/R4 live results](docs/testing/phase3_live_results_2026-11-22.md) and [multi-NIC analysis](docs/audits/r3_multinic_analysis.md). Publishing an experimental beta does not close these findings or satisfy the plan's security acceptance gate.
 
-### Install and verify
+### Verifying the historical package in an isolated test environment
+
+Use a disposable test machine without real credentials. Commands and status fields can differ between releases.
 
 Download the MSI and matching `SHA256SUMS.txt` from [Releases](https://github.com/umut720s/aura-split-tr/releases). In the download folder:
 
 ```powershell
-(Get-FileHash .\AuraSplitTR-0.1.1-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
 Get-Content .\SHA256SUMS.txt
-gh attestation verify .\AuraSplitTR-0.1.1-beta-x64.msi --repo umut720s/aura-split-tr
+gh attestation verify .\AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
 ```
 
 Compare the hash with the matching entry. Do not run the file if either check fails. Hashes check integrity; attestation checks build provenance. Neither is an Authenticode signature or a security test. Verify any separately downloaded exe/zip the same way. [Verification details](docs/BUILD.md#verifying-a-downloaded-release).
 
-Install the verified MSI, approve UAC, then open **“AURA Split TR - Yapılandır”** from Start. Nothing is blocked until configured. Select WARP (accept its terms; registration can be refused), Proton or a single-peer WireGuard `.conf`. Disconnect other VPN tunnels first. `PostUp`/`PostDown` scripts are not executed. Check `status`, allow 1–2 minutes for connection, then fully restart Discord. Delete downloaded config copies after setup; they contain private keys. The v0.1.1-beta MSI upgrades over v0.1.0-beta without uninstalling first and preserves the profile.
+Install the verified MSI, approve UAC, then open **“AURA Split TR - Yapılandır”** from Start. Nothing is blocked until configured. Select WARP (accept its terms; registration can be refused), Proton or a single-peer WireGuard `.conf`. Disconnect other VPN tunnels first. `PostUp`/`PostDown` scripts are not executed. Check `status`, allow 1–2 minutes for connection, then fully restart Discord. Delete downloaded config copies after setup; they contain private keys.
 
 ### Commands, recovery and uninstall
 

@@ -1,5 +1,9 @@
 # Güvenlik / Security
 
+> 30 Aralık 2026 · [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta) bilinen riskleri olan tek herkese açık pakettir. v0.1.1-beta yayımlanmadı. Kaynak kodundaki korumaları eski paketlerde varsaymayın.
+>
+> 30 December 2026 · The only public build is v0.1.0-beta, with known risks. v0.1.1-beta is unreleased. The source-level protections below do not apply retroactively.
+
 ## Deneysel beta — doğrulama kapsamı
 
 **v0.1.1-beta üretime hazır değildir; exe/MSI imzasızdır ve bağımsız paket düzeyi doğrulaması yoktur.** Yalnızca tek Windows 11 x64 bilgisayarda test edildi. İlk kayıtlar IPv4-only Ethernet ve Kaspersky Plus açıkken alındı; sonraki R3/R4 denemeleri iki fiziksel adaptörü kapsar.
