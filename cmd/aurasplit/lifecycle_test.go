@@ -99,7 +99,7 @@ func TestDescribeCleanup(t *testing.T) {
 // nothing is installed or everything was removed; non-zero on any failure
 // that could leave Discord blocked, so the uninstall rolls back.
 func TestRunRecoverExitCodes(t *testing.T) {
-	notInstalled := errors.New("The specified service does not exist as an installed service.")
+	notInstalled := service.ErrNotInstalled
 	ok := func() error { return nil }
 	none := func() (bool, int, error) { return false, 0, nil }
 	cases := []struct {
@@ -114,7 +114,9 @@ func TestRunRecoverExitCodes(t *testing.T) {
 		{"policy still present", true, recoverOps{ok, ok, ok, func() (bool, int, error) { return true, 2, nil }}, 1},
 		{"service cannot be stopped (msi)", true, recoverOps{ok, func() error { return errors.New("timeout") }, ok, none}, 1},
 		{"service cannot be stopped (interactive)", false, recoverOps{ok, func() error { return errors.New("timeout") }, ok, none}, 0},
-		{"disable fails is only a warning", true, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 0},
+		{"disable failed, rollback", true, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 1},
+		{"disable failed, emergency recovery", false, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 0},
+		{"cannot confirm removal", true, recoverOps{ok, ok, ok, func() (bool, int, error) { return false, 0, errors.New("BFE unavailable") }}, 1},
 	}
 	for _, c := range cases {
 		if got := runRecover(c.msi, c.ops); got != c.want {

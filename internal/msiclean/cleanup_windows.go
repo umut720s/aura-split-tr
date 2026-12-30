@@ -13,6 +13,8 @@ import (
 
 	"aurasplit/internal/paths"
 	"aurasplit/internal/service"
+
+	"golang.org/x/sys/windows"
 )
 
 // RecoverOps supplies recovery operations; tests use fakes without system changes.
@@ -36,25 +38,33 @@ func Recover(msi bool, ops RecoverOps) int {
 	code := 0
 	// Disabled first so no queued recovery restart can re-apply the policy.
 	if err := ops.Disable(); err != nil && !isNotInstalled(err) {
+		if msi {
+			fail("Hizmet devre dışı bırakılamadı. Kaldırma iptal edildi, WFP kuralları korundu.", err)
+			return 1
+		}
 		fmt.Println("Uyarı: hizmet devre dışı bırakılamadı (bir kurtarma yeniden başlatması kuralları yeniden uygulayabilir):", err)
 	}
 	switch err := ops.Stop(); {
 	case stopOK(err) || isNotInstalled(err):
 	case msi:
-		fmt.Println("HATA: hizmet durdurulamadı; çalışan hizmet kuralları yeniden uygulayabilir:", err)
-		code = 1
+		fail("Hizmet durdurulamadı. Kaldırma iptal edildi, WFP kuralları korundu.", err)
+		return 1
 	default:
 		fmt.Println("Uyarı: hizmet durdurulamadı:", err)
 	}
 	if err := ops.Remove(); err != nil {
 		fail("WFP kuralları kaldırılamadı.", err)
 		code = 1
-	} else {
-		fmt.Println("- Kurallar kaldırıldı (yoksa zaten temizdi). Discord doğrudan bağlantıyı kullanır.")
 	}
-	if installed, n, err := ops.Installed(); err == nil && installed {
+	if installed, n, err := ops.Installed(); err != nil {
+		fail("WFP kurallarının kaldırıldığı doğrulanamadı.", err)
+		code = 1
+	} else if installed {
 		fmt.Println("UYARI: politika hâlâ yüklü görünüyor (", n, "program ). Bilgisayarı yeniden başlatıp tekrar deneyin.")
 		code = 1
+	}
+	if code == 0 {
+		fmt.Println("- WFP engelleri kaldırıldı veya zaten yoktu. Discord doğrudan bağlanabilir.")
 	}
 	if code == 0 && !msi {
 		fmt.Println("Yeniden etkinleştirmek için: aurasplit.exe start (ya da Başlat menüsünden: AURA Split TR - Yapılandır)")
@@ -133,11 +143,7 @@ func QuarantineDirs() (ours, foreign []string) {
 	return ours, foreign
 }
 
+// Only SCM's typed absence result may bypass the uninstall gate.
 func isNotInstalled(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "does not exist") || strings.Contains(s, "not installed") ||
-		strings.Contains(s, "kurulu değil") || strings.Contains(s, "1060")
+	return errors.Is(err, service.ErrNotInstalled) || errors.Is(err, windows.ERROR_SERVICE_DOES_NOT_EXIST)
 }
