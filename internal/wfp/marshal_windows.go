@@ -177,17 +177,76 @@ func parseFilter(f *fwpmFilter0, fallback Layer) (FilterRecord, bool) {
 	}
 	if fl, ok := layerFromGUID(f.layerKey); ok {
 		rec.Layer = fl
+		rec.Invalid = fl != fallback
+	} else {
+		rec.Invalid = true
 	}
 	switch f.action.typ {
 	case fwpActionBlock:
 		rec.Action = ActionBlock
 	case fwpActionPermit:
 		rec.Action = ActionPermit
+	default:
+		rec.Invalid = true
 	}
 	if n := f.providerData.size; n > 0 && n <= maxProviderData && f.providerData.data != nil {
 		if b := unsafe.Slice(f.providerData.data, n); utf8.Valid(b) {
 			rec.Path = string(b)
 		}
 	}
+	if f.subLayerKey != subLayerKeyWin || f.flags & ^uint32(fwpmFilterFlagPersistent|fwpmFilterFlagDisabled) != 0 ||
+		f.weight.typ != fwpUint8 || !parseConditions(f, &rec) {
+		rec.Invalid = true
+	}
+	// Only the low byte belongs to the FWP_UINT8 union member. The
+	// separate effectiveWeight is an index-dependent BFE allocation.
+	rec.Weight = uint8(f.weight.value)
 	return rec, true
+}
+
+// unionPtr reads pointer-valued members only after checking the native
+// discriminant. BFE owns their storage until FwpmFreeMemory0.
+func unionPtr(v *fwpValue0) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&v.value)) }
+
+// Accept only the exact condition families we emit. Another AND condition
+// can narrow a block, and a missing condition can broaden a permit. The
+// order in the returned array is immaterial.
+func parseConditions(f *fwpmFilter0, rec *FilterRecord) bool {
+	if f.filterCondition == nil || f.numFilterConditions < 1 || f.numFilterConditions > 2 {
+		return false
+	}
+	conds := unsafe.Slice(f.filterCondition, f.numFilterConditions)
+	for i := range conds {
+		c := &conds[i]
+		v := &c.conditionValue
+		switch c.fieldKey {
+		case guidConditionALEAppID:
+			if rec.AppID != nil || c.matchType != fwpMatchEqual || v.typ != fwpByteBlobType {
+				return false
+			}
+			b := (*fwpByteBlob)(unionPtr(v))
+			if b == nil || b.data == nil || b.size == 0 || b.size > maxProviderData {
+				return false
+			}
+			rec.AppID = append([]byte(nil), unsafe.Slice(b.data, b.size)...)
+		case guidConditionFlags:
+			if rec.Loopback || c.matchType != fwpMatchFlagsAllSet ||
+				v.typ != fwpUint32 || uint32(v.value) != fwpConditionFlagIsLoopback {
+				return false
+			}
+			rec.Loopback = true
+		case guidConditionIPLocalInterface:
+			if rec.LocalInterface != 0 || c.matchType != fwpMatchEqual || v.typ != fwpUint64 {
+				return false
+			}
+			p := (*uint64)(unionPtr(v))
+			if p == nil || *p == 0 {
+				return false
+			}
+			rec.LocalInterface = *p
+		default:
+			return false
+		}
+	}
+	return len(rec.AppID) > 0
 }

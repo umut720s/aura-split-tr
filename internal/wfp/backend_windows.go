@@ -102,6 +102,16 @@ func (s *winSession) AddSubLayer() error {
 }
 
 func (s *winSession) HasProvider() (bool, error) {
+	return s.checkProvider(false)
+}
+
+func (s *winSession) ProviderReady() (bool, error) {
+	return s.checkProvider(true)
+}
+
+// Cleanup and repair must be able to enumerate an existing provider even
+// when its metadata is degraded. Readiness has stricter requirements.
+func (s *winSession) checkProvider(verify bool) (bool, error) {
 	key := providerKeyWin
 	var out *fwpmProvider0
 	err := fwpmProviderGetByKey0(s.h, &key, &out)
@@ -111,7 +121,11 @@ func (s *winSession) HasProvider() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("wfp: get provider: %w", err)
 	}
-	fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&out)))
+	defer fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&out)))
+	if verify && (out == nil || out.providerKey != key || out.flags != fwpmProviderFlagPersistent ||
+		(out.serviceName != nil && *out.serviceName != 0)) {
+		return false, errors.New("wfp: provider metadata changed or provider disabled")
+	}
 	return true, nil
 }
 
@@ -125,11 +139,12 @@ func (s *winSession) HasSubLayer() (bool, error) {
 	if err != nil {
 		return false, fmt.Errorf("wfp: get sublayer: %w", err)
 	}
-	if out == nil {
-		return true, nil
+	defer fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&out)))
+	if out == nil || out.subLayerKey != key || out.providerKey == nil || *out.providerKey != providerKeyWin ||
+		out.flags != fwpmSublayerFlagPersistent {
+		return false, errors.New("wfp: sublayer persistence or ownership mismatch")
 	}
 	w := out.weight
-	fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&out)))
 	if w != SubLayerWeight {
 		return true, fmt.Errorf("wfp: sublayer exists with weight %#x, expected %#x (run `aurasplit recover`)", w, SubLayerWeight)
 	}
@@ -175,11 +190,18 @@ func (s *winSession) filtersOn(l Layer, includeDisabled bool) ([]FilterRecord, e
 		if err := fwpmFilterEnum0(s.h, eh, enumBatch, &entries, &n); err != nil {
 			return nil, fmt.Errorf("enumerate filters (%s): %w", l, err)
 		}
-		if n > 0 && entries != nil {
+		if n > enumBatch || (n > 0 && entries == nil) {
+			fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&entries)))
+			return nil, fmt.Errorf("invalid WFP enumeration batch (%s)", l)
+		}
+		if n > 0 {
 			for _, f := range unsafe.Slice(entries, n) {
-				if rec, ok := parseFilter(f, l); ok {
-					out = append(out, rec)
+				rec, ok := parseFilter(f, l)
+				if !ok {
+					fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&entries)))
+					return nil, fmt.Errorf("invalid WFP provider readback (%s)", l)
 				}
+				out = append(out, rec)
 			}
 		}
 		fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&entries)))

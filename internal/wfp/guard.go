@@ -386,11 +386,8 @@ func (g *Guard) Reconcile() error {
 		g.log("WARN", "wfp: Discord discovery incomplete, adding only (no filter is removed): "+derr.Error())
 	}
 
-	// Extend the permit before the block set grows (Firewall bounds the
-	// permit set by the policy budget).
-	if g.applied {
-		g.syncPermitLocked(append(append([]string(nil), want...), g.covered...))
-	}
+	// New paths must acquire a committed persistent block before a permit.
+	// A failed Apply cannot silently extend the existing dynamic session.
 	res, err := g.policy.Apply(want, mode)
 	var inc *IncompleteError
 	if err != nil && !errors.As(err, &inc) {
@@ -416,19 +413,29 @@ func (g *Guard) Reconcile() error {
 		reasons = append(reasons, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
 			len(inc.OverBudget), MaxPolicyApps, MaxPolicyAppsPerProfile))
 	}
-	if err := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), res.Covered...))); err != nil {
-		reasons = append(reasons, "Kalıcı politikanın dört ALE katmanı okunamadı: "+err.Error())
+	readErr := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), res.Covered...)))
+	if readErr != nil {
+		reasons = append(reasons, "Kalıcı politikanın dört ALE katmanı okunamadı: "+readErr.Error())
 	}
 	if len(want) == 0 {
 		reasons = append(reasons, "Executable manifesti boş")
+	}
+	if readErr == nil {
+		// Only canonical covered paths receive permits; legacy blocks stay blocked.
+		g.syncPermitLocked(g.covered)
+		readErr = g.verifyPermitLocked()
+		if readErr != nil {
+			reasons = append(reasons, readErr.Error())
+		}
+	}
+	if readErr != nil {
+		g.revokeUnverifiedLocked()
 	}
 	g.complete = len(reasons) == 0
 	if !g.complete {
 		g.retireOldFlowsLocked()
 	}
 	g.incomplete = strings.Join(reasons, "; ")
-	// Only canonical covered paths receive permits; legacy blocks stay blocked.
-	g.syncPermitLocked(g.covered)
 	if g.complete && g.CheckOldFlows != nil {
 		g.oldFlowsComplete, g.oldFlowsReason = g.CheckOldFlows(canonicalPaths(intersectPaths(want, g.covered)))
 	}
@@ -437,6 +444,22 @@ func (g *Guard) Reconcile() error {
 		return fmt.Errorf("%w: %s", ErrIncomplete, g.incomplete)
 	}
 	return nil
+}
+
+// A live Firewall can attest the dynamic filters, including the actual
+// interface LUID. A partial or closing set already withholds readiness.
+func (g *Guard) verifyPermitLocked() error {
+	if f, ok := g.policy.(interface{ VerifyTunnel([]string, uint64) error }); ok && g.permitCompleteLocked() {
+		return f.VerifyTunnel(g.covered, g.luid)
+	}
+	return nil
+}
+
+func (g *Guard) revokeUnverifiedLocked() {
+	g.permitDirty = true
+	if err := g.closePermitsLocked(); err != nil {
+		g.lastErr = "permit closure pending: " + err.Error()
+	}
 }
 
 type permitHandle struct {
@@ -469,6 +492,16 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 		g.notifyLocked()
 		return nil, errors.New(g.lastErr)
 	}
+	// A previous successful reconcile does not prove the filters survived
+	// until this activation (e.g. BFE restart during a TUN rebuild).
+	if err := VerifyPolicy(g.policy, g.covered); err != nil {
+		g.complete = false
+		g.incomplete = err.Error()
+		g.retireOldFlowsLocked()
+		g.revokeUnverifiedLocked()
+		g.notifyLocked()
+		return nil, err
+	}
 	if err := g.closePermitsLocked(); err != nil {
 		g.lastErr = err.Error()
 		g.permitDirty = true
@@ -493,6 +526,15 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 		}
 	}
 	g.tunnel, g.luid = true, luid
+	if err := g.verifyPermitLocked(); err != nil {
+		g.tunnel, g.luid = false, 0
+		g.complete = false
+		g.incomplete = err.Error()
+		g.retireOldFlowsLocked()
+		g.revokeUnverifiedLocked()
+		g.notifyLocked()
+		return nil, err
+	}
 	g.notifyLocked()
 	return &permitHandle{g: g}, nil
 }

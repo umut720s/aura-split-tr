@@ -110,8 +110,7 @@ jobs:
       # Builds both executables (auraclean is embedded only) and the MSI (MSI
       # version 0.0.0) and validates the MSI with the ICE rules. The separate
       # sandbox step below tests this unsigned package on trusted runs only.
-      # CI artifacts are for testing only (no
-      # provenance: that is produced by the release workflow).
+      # Only the separate release workflow produces build provenance.
       - name: Build exe + MSI
         run: ./build.ps1 -Version 0.0.0-ci
 

@@ -8,7 +8,7 @@
 //   - persistent filters, per Discord application ID and per layer
 //     (ALE_AUTH_CONNECT_V4/V6, ALE_AUTH_RECV_ACCEPT_V4/V6):
 //     weight 15 PERMIT for loopback traffic, weight 1 BLOCK for everything
-//     else. BFE loads them at boot, before any user can log on. Each one
+//     else. Readiness must be rechecked after each BFE restart. Each one
 //     records the executable path in its provider data;
 //   - dynamic filters (a FWPM_SESSION_FLAG_DYNAMIC session owned by the
 //     running service): weight 10 PERMIT per application ID when the local
@@ -33,12 +33,12 @@
 // Dynamic filters get keys from BFE, so an overlapping replacement session
 // never collides with the old one.
 //
-// The provider deliberately has no service name: BFE would then treat the
-// policy as disabled while the service is disabled, which would defeat the
-// fail-closed purpose.
+// The existing provider has no service binding. Persistence alone is not
+// proof that BFE enabled the filters at boot or after a BFE restart.
 package wfp
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -156,6 +156,23 @@ type FilterRecord struct {
 	// Path is the executable path from the provider data ("" for filters
 	// written by an older version).
 	Path string
+	// A key and path identify the intended filter, not what BFE enforces.
+	// Keep an owned copy of the actual conditions before freeing BFE memory.
+	AppID          []byte
+	Weight         uint8
+	Loopback       bool
+	LocalInterface uint64
+	// Invalid marks an unsupported native layout, flags, condition, or
+	// sublayer. Keep the record enumerable for repair and explicit cleanup.
+	Invalid bool
+}
+
+func (r FilterRecord) matches(w Filter) bool {
+	return !r.Invalid && !r.Disabled && r.Persistent == w.Persistent &&
+		(!w.Persistent || r.Key == w.Key) && r.Layer == w.Layer &&
+		r.Action == w.Action && r.Weight == w.Weight && r.Loopback == w.Loopback &&
+		r.LocalInterface == w.LocalInterface && strings.EqualFold(r.Path, w.Path) &&
+		len(w.AppID) > 0 && bytes.Equal(r.AppID, w.AppID)
 }
 
 // Policy budget: the persistent policy (existing plus proposed) never
@@ -215,6 +232,7 @@ type session interface {
 	AddProvider() error
 	AddSubLayer() error
 	HasProvider() (bool, error)
+	ProviderReady() (bool, error)
 	HasSubLayer() (bool, error)
 	// Filters lists every filter of ProviderKey on every layer in Layers,
 	// disabled filters included.
@@ -467,22 +485,22 @@ func tunnelFilters(apps []app, luid uint64) []Filter {
 
 // diff returns the wanted filters that must be added, our persistent
 // filters that are not wanted (stale) and the wanted filters that exist
-// only disabled (redo: they are deleted and re-added in the same
+// disabled or with drifted contents (redo: replaced in the same
 // transaction, because adding a filter whose key exists is a no-op). A
 // disabled filter never counts as present. Dynamic filters are never
 // touched.
 func diff(existing []FilterRecord, want []Filter) (add []Filter, stale, redo []FilterRecord) {
 	have := map[Key]bool{}
-	wantKeys := map[Key]bool{}
+	wantKeys := map[Key]Filter{}
 	for _, w := range want {
-		wantKeys[w.Key] = true
+		wantKeys[w.Key] = w
 	}
 	for _, r := range existing {
 		if !r.Persistent {
 			continue
 		}
-		if wantKeys[r.Key] {
-			if r.Disabled {
+		if w, wanted := wantKeys[r.Key]; wanted {
+			if !r.matches(w) {
 				redo = append(redo, r)
 				continue
 			}
@@ -648,11 +666,11 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 		if err := s.AddSubLayer(); err != nil {
 			return fmt.Errorf("wfp: add sublayer: %w", err)
 		}
-		// Disabled copies of wanted filters go first, so the re-add below
-		// creates an enabled filter with the same deterministic key.
+		// Replace disabled or drifted filters atomically under their
+		// deterministic keys. Any failed replacement aborts the transaction.
 		for _, rec := range redo {
 			if err := s.DeleteFilter(rec.ID); err != nil {
-				return fmt.Errorf("wfp: delete disabled filter %d: %w", rec.ID, err)
+				return fmt.Errorf("wfp: replace filter %d: %w", rec.ID, err)
 			}
 		}
 		// Blocks for new executables are added before stale ones are
@@ -775,30 +793,40 @@ func (f *Firewall) RemoveAll() error {
 	})
 }
 
-// Installed implements Policy. The count is the number of executables
-// with an enabled persistent block (counted on the IPv4 connect layer);
-// disabled filters enforce nothing and are not counted.
+// Installed reports presence separately from the number of fully covered
+// executables. A stale or unreadable path never contributes to the count.
 func (f *Firewall) Installed() (bool, int, error) {
 	s, err := f.b.Open(false)
 	if err != nil {
 		return false, 0, fmt.Errorf("wfp: open engine: %w", err)
 	}
 	defer s.Close()
-	hasP, err := s.HasProvider()
+	hasP, err := s.ProviderReady()
 	if err != nil || !hasP {
 		return false, 0, err
 	}
 	hasS, err := s.HasSubLayer()
-	if err != nil {
+	if err != nil || !hasS {
 		return false, 0, err
 	}
 	recs, err := s.Filters()
 	if err != nil {
 		return false, 0, fmt.Errorf("wfp: list filters: %w", err)
 	}
+	idx, err := indexPersistent(recs)
+	if err != nil {
+		return hasS, 0, err
+	}
+	var paths []string
+	for _, r := range idx {
+		if r.Action == ActionBlock && r.Layer == LayerConnectV4 {
+			paths = append(paths, r.Path)
+		}
+	}
 	n := 0
-	for _, r := range recs {
-		if r.Persistent && !r.Disabled && r.Action == ActionBlock && r.Layer == LayerConnectV4 {
+	for _, path := range normalizePaths(paths) {
+		id, err := f.b.AppID(path)
+		if err == nil && idx.verify(app{path: path, id: id}) == nil {
 			n++
 		}
 	}

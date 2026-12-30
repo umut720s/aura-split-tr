@@ -43,15 +43,75 @@ func VerifyPolicy(p Policy, paths []string) error {
 	return v.Verify(paths)
 }
 
-// Verify reads committed blocks on all four ALE layers for every requested path.
+type persistentIndex map[Key]FilterRecord
+
+// An extra permit of our provider could override even a valid block. The
+// only allowed persistent permits are exact-key loopback permits. Dynamic
+// permits must be constrained to a specific interface and application.
+func indexPersistent(recs []FilterRecord) (persistentIndex, error) {
+	idx := make(persistentIndex, len(recs))
+	for _, rec := range recs {
+		if rec.Disabled {
+			continue
+		}
+		if rec.Action != ActionBlock {
+			if rec.Invalid || rec.Action != ActionPermit || len(rec.AppID) == 0 || rec.Path == "" {
+				return nil, fmt.Errorf("wfp: unknown or malformed action on %s", rec.Layer)
+			}
+			if rec.Persistent {
+				if !rec.Loopback || rec.LocalInterface != 0 || rec.Weight != WeightLoopbackPermit ||
+					rec.Key != filterKey("loopback-permit", rec.Layer, rec.AppID) {
+					return nil, fmt.Errorf("wfp: unexpected persistent permit on %s", rec.Layer)
+				}
+			} else if rec.Loopback || rec.LocalInterface == 0 || rec.Weight != WeightTunnelPermit {
+				return nil, fmt.Errorf("wfp: unconstrained tunnel permit on %s", rec.Layer)
+			}
+		}
+		if !rec.Persistent {
+			continue
+		}
+		if _, exists := idx[rec.Key]; exists {
+			return nil, fmt.Errorf("wfp: duplicate filter key on %s", rec.Layer)
+		}
+		idx[rec.Key] = rec
+	}
+	return idx, nil
+}
+
+func (idx persistentIndex) verify(a app) error {
+	for _, want := range persistentFilters([]app{a}) {
+		if !idx[want.Key].matches(want) {
+			return fmt.Errorf("wfp: missing or drifted persistent filter on %s", want.Layer)
+		}
+	}
+	return nil
+}
+
+// Verify checks committed blocks AND loopback permits on all four ALE
+// layers. The expected AppID is resolved independently from each path.
 func (f *Firewall) Verify(paths []string) error {
+	return f.verify(paths, 0)
+}
+
+// VerifyTunnel reads committed persistent rules plus all active permits
+// and requires an exact match for the enrolled inventory and TUN LUID.
+func (f *Firewall) VerifyTunnel(paths []string, luid uint64) error {
+	if luid == 0 {
+		return fmt.Errorf("wfp: tunnel interface LUID is zero")
+	}
+	return f.verify(paths, luid)
+}
+
+// A nonzero luid additionally requires exactly the canonical tunnel
+// permissions for this interface. BFE assigns the dynamic filter keys.
+func (f *Firewall) verify(paths []string, luid uint64) error {
 	s, err := f.b.Open(false)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
 	return inTxn(s, func() error {
-		p, err := s.HasProvider()
+		p, err := s.ProviderReady()
 		if err != nil {
 			return err
 		}
@@ -69,23 +129,48 @@ func (f *Firewall) Verify(paths []string) error {
 		if err != nil {
 			return err
 		}
+		idx, err := indexPersistent(recs)
+		if err != nil {
+			return err
+		}
+		type permitKey struct {
+			path  string
+			layer Layer
+		}
+		permits := make(map[permitKey]FilterRecord)
+		if luid != 0 {
+			for _, rec := range recs {
+				if rec.Persistent || rec.Disabled || rec.Action != ActionPermit {
+					continue
+				}
+				key := permitKey{strings.ToLower(rec.Path), rec.Layer}
+				if _, duplicate := permits[key]; duplicate {
+					return fmt.Errorf("wfp: duplicate tunnel permit on %s", rec.Layer)
+				}
+				permits[key] = rec
+			}
+		}
 		for _, path := range normalizePaths(paths) {
 			id, err := f.b.AppID(path)
 			if err != nil {
 				return err
 			}
-			for _, layer := range Layers {
-				found := false
-				for _, r := range recs {
-					if r.Key == filterKey("block", layer, id) && r.Layer == layer && r.Persistent && !r.Disabled && r.Action == ActionBlock && strings.EqualFold(r.Path, path) {
-						found = true
-						break
+			a := app{path: path, id: id}
+			if err := idx.verify(a); err != nil {
+				return err
+			}
+			if luid != 0 && manifest.Accepts(path) {
+				for _, want := range tunnelFilters([]app{a}, luid) {
+					key := permitKey{strings.ToLower(path), want.Layer}
+					if !permits[key].matches(want) {
+						return fmt.Errorf("wfp: missing or drifted tunnel permit on %s", want.Layer)
 					}
-				}
-				if !found {
-					return fmt.Errorf("WFP readback eksik: %s", layer)
+					delete(permits, key)
 				}
 			}
+		}
+		if len(permits) != 0 {
+			return fmt.Errorf("wfp: unexpected tunnel permits")
 		}
 		return nil
 	})

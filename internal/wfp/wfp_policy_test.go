@@ -116,8 +116,9 @@ func (s *fakeSession) AddSubLayer() error {
 	return nil
 }
 
-func (s *fakeSession) HasProvider() (bool, error) { return s.bfe.provider, nil }
-func (s *fakeSession) HasSubLayer() (bool, error) { return s.bfe.sublayer, nil }
+func (s *fakeSession) HasProvider() (bool, error)   { return s.bfe.provider, nil }
+func (s *fakeSession) ProviderReady() (bool, error) { return s.HasProvider() }
+func (s *fakeSession) HasSubLayer() (bool, error)   { return s.bfe.sublayer, nil }
 
 func (s *fakeSession) Filters() ([]FilterRecord, error) {
 	s.bfe.mu.Lock()
@@ -125,7 +126,12 @@ func (s *fakeSession) Filters() ([]FilterRecord, error) {
 	s.logf("list filters txn=%v", s.inTxn)
 	var out []FilterRecord
 	for id, f := range s.bfe.filters {
-		out = append(out, FilterRecord{ID: id, Key: f.f.Key, Layer: f.f.Layer, Action: f.f.Action, Persistent: f.f.Persistent, Disabled: f.disabled, Path: f.f.Path})
+		out = append(out, FilterRecord{
+			ID: id, Key: f.f.Key, Layer: f.f.Layer, Action: f.f.Action,
+			Persistent: f.f.Persistent, Disabled: f.disabled, Path: f.f.Path,
+			AppID: f.f.AppID, Weight: f.f.Weight, Loopback: f.f.Loopback,
+			LocalInterface: f.f.LocalInterface,
+		})
 	}
 	return out, nil
 }

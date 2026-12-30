@@ -227,8 +227,8 @@ func TestGuardTunnelPermitLifecycle(t *testing.T) {
 	}
 }
 
-// When the set grows while the tunnel is up, the new permit is opened
-// before the blocks change and the old permit is closed afterwards.
+// When the set grows, the new permit follows the committed blocks. The
+// existing permit remains until its replacement has opened.
 func TestGuardPermitSwapOrder(t *testing.T) {
 	p := &fakePolicy{}
 	found := []string{`C:\Users\fixture\AppData\Local\Discord\Update.exe`}
@@ -243,7 +243,7 @@ func TestGuardPermitSwapOrder(t *testing.T) {
 	if err := g.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if got := p.get(); got != "open permit#2 luid=9 apps=2|close permit#1|apply 2 authoritative" {
+	if got := p.get(); got != "apply 2 authoritative|open permit#2 luid=9 apps=2|close permit#1" {
 		t.Fatalf("events %q", got)
 	}
 	p.reset()

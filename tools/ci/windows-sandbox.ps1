@@ -71,9 +71,11 @@ function Invoke-AuraInstaller([ValidateSet('/i','/fa','/x')][string] $Operation)
 }
 
 Assert-AuraCleanRunner
-$client = Join-Path $env:RUNNER_TEMP 'aura-ci-client.exe'
+$fixture = Join-Path $env:RUNNER_TEMP 'aura-ci-fixture'
+$client = Join-Path $fixture 'AppData\Local\SquirrelTemp\DiscordSyntheticSetupCI.exe'
 $control = Join-Path $env:RUNNER_TEMP 'aura-ci-control.exe'
-if ((Test-Path -LiteralPath $client) -or (Test-Path -LiteralPath $control)) { throw 'Probe path already exists.' }
+if ((Test-Path -LiteralPath $fixture) -or (Test-Path -LiteralPath $control)) { throw 'Probe path already exists.' }
+New-Item -ItemType Directory -Path (Split-Path -Parent $client) | Out-Null
 $tags = "$env:BUILD_TAGS,aura_ci_wfp"
 go vet -tags $tags ./tools/ci/loopbackprobe ./internal/wfp
 if ($LASTEXITCODE -ne 0) { throw 'Sandbox go vet failed.' }
@@ -88,15 +90,17 @@ if ($code -ne 0 -or -not ($results -match '^--- PASS: TestHostedWFPSandbox \('))
 }
 
 Assert-AuraCleanRunner
+$installed = $false
 try {
     Invoke-AuraInstaller '/i'
+    $installed = $true
     Assert-AuraUnconfigured
     Write-Host 'Fresh install verified, including executable hash and stopped/manual service.'
     Invoke-AuraInstaller '/fa'
     Assert-AuraUnconfigured
     Write-Host 'Forced repair verified without a VPN profile.'
 } finally {
-    if ((Test-Path -LiteralPath $serviceKey) -or (Test-Path -LiteralPath $exe)) {
+    if ($installed -or (Test-Path -LiteralPath $serviceKey) -or (Test-Path -LiteralPath $exe)) {
         Invoke-AuraInstaller '/x'
     }
 }

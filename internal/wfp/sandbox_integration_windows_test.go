@@ -30,7 +30,9 @@ func TestHostedWFPSandbox(t *testing.T) {
 		os.Getenv("RUNNER_TEMP") == "" {
 		t.Fatal("requires the project's disposable GitHub-hosted Windows runner")
 	}
-	target := filepath.Join(os.Getenv("RUNNER_TEMP"), "aura-ci-client.exe")
+	// This path matches the application's installer manifest, inside an
+	// isolated fixture, never the runner user's actual AppData tree.
+	target := filepath.Join(os.Getenv("RUNNER_TEMP"), "aura-ci-fixture", "AppData", "Local", "SquirrelTemp", "DiscordSyntheticSetupCI.exe")
 	control := filepath.Join(os.Getenv("RUNNER_TEMP"), "aura-ci-control.exe")
 	endpoints := hostedReceivers(t)
 	send := func(phase, exe string, blocked bool) {
@@ -75,6 +77,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 	})
 	apply()
 	send("production loopback exception", target, false)
+	checkHostedDynamicSession(t, f, paths)
 	removeHostedLoopbackPermits(t, f, target)
 	if err := f.Verify(paths); err == nil {
 		t.Fatal("readback accepted missing loopback permits")
@@ -88,6 +91,56 @@ func TestHostedWFPSandbox(t *testing.T) {
 	}
 	assertHostedNamespaceEmpty(t)
 	send("after teardown", target, false)
+}
+
+// Use the real loopback LUID as a stand-in only for permit readback. This
+// checks native condition encoding and dynamic session lifetime, not routing.
+func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string) {
+	t.Helper()
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var luid uint64
+	for _, iface := range interfaces {
+		if iface.Flags&net.FlagLoopback != 0 {
+			luid, err = TunnelLUID(iface.Name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if luid == 0 {
+		t.Fatal("missing loopback LUID")
+	}
+	p, err := f.PermitOnTunnel(luid, paths)
+	if p != nil {
+		t.Cleanup(func() {
+			if err := p.Close(); err != nil {
+				t.Errorf("close dynamic session: %v", err)
+			}
+		})
+	}
+	if err != nil || p == nil {
+		t.Fatalf("open dynamic permit: %v", err)
+	}
+	if err := f.VerifyTunnel(paths, luid); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.VerifyTunnel(paths, luid+1); err == nil {
+		t.Fatal("readback accepted the wrong interface")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.VerifyTunnel(paths, luid); err == nil {
+		t.Fatal("permit remained after closing the dynamic session")
+	}
+	if err := f.Verify(paths); err != nil {
+		t.Fatal(err)
+	}
+	t.Log("dynamic LUID match, mismatch, session closure and persistent readback verified")
 }
 
 func assertHostedNamespaceEmpty(t *testing.T) {
