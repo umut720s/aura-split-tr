@@ -8,10 +8,16 @@
 
 Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary) · [Yayımlanmamış sürüm notları](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
+## Test adayındaki değişiklikler
+
+[0.1.2-rc.1 test notları](docs/RELEASE_CANDIDATE.md) · [Değişiklikler ve CI](https://github.com/umut720s/aura-split-tr/pull/1)
+
+Kaynak kodunda WFP kuralları ve tünel izinleri canlı olarak doğrulanıyor. Eksik kapsamda `status` hazır göstermez. MSI kaldırma işlemi hizmet durdurulamazsa engelleri korur. İsteğe bağlı ayrı Firefox kurulumunda yalnız kayıtlı EXE yolları kapsanır. Bu değişiklikler yayımlanmış MSI'da bulunmuyor.
+
 ## Bilinen sınırlar
 
-- **Tarayıcı Discord ve DNS best-effort'tur; fail-closed değildir (P0-F/P0-G açık).** Hizmet dururken tarayıcı bağlantıları ve açık metin DNS sorguları doğrudan çıkabilir; çalışan hizmet de tüm alan adlarını/şifreli DNS'i kapsamaz.
-- **Engine süreç kimliğini kaybederse bir Discord akışı doğrudan yönlendirilebilir (P0-D açık).** Tünelin bağlı olması izolasyon kanıtı değildir.
+- **Normal tarayıcı ve sistem DNS kapsamı sınırlı (P0-F/P0-G açık).** Hizmet dururken tarayıcı bağlantıları ve açık metin DNS sorguları doğrudan çıkabilir; çalışan hizmet de tüm alan adlarını/şifreli DNS'i kapsamaz.
+- **Sahibi bulunamayan bağlantılar.** TUN'a ulaşan bu TCP/UDP akışları genel hedeflerde VPN'e gider veya engelleme kipinde reddedilir. Özel ağ ve CGNAT hedefleri iki kipte de reddedilir. İlgisiz programlar ve WSL2 etkilenebilir. Eski derlemede NAT kipindeki 200 WSL2 örneğinin tamamı sahipsizdi. Adayın gerçek ağ davranışı henüz ölçülmedi.
 - **Yeni bir Discord sürümü enrollment tamamlanmadan bağlanabilir:** kısa bir yarış penceresi vardır. Yardımcılar ve kurucular yalnızca manifestteki bilinen yollar ve kapasite sınırları içinde kapsanır; özel/Downloads/diğer Temp yolları için kalıcı engelleme güvencesi yoktur.
 - **Koruma açılmadan önce kurulmuş bağlantılar kalabilir.** Etkinleştirdikten veya sağlayıcı değiştirdikten sonra Discord'u sistem tepsisinden tamamen kapatıp yeniden açın; yalnız pencereyi kapatmak yeterli değildir.
 - **Çoklu ağ adaptörü:** sağlık durumuna göre çıkış failover'ı eklendi, **canlı test edilmedi**. İki adaptör açıkken İnternet/DNS kesilirse `aurasplit.exe stop` veya `aurasplit.exe disable` çalıştırın. `stop` kayıtlı programların engellerini tutar; `disable` engelleri kaldırır ve Discord doğrudan bağlanabilir.
@@ -97,10 +103,16 @@ Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM er
 
 Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [Unreleased notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
+### Candidate changes
+
+[Candidate test notes in Turkish](docs/RELEASE_CANDIDATE.md) · [Review and CI](https://github.com/umut720s/aura-split-tr/pull/1)
+
+The candidate checks live application blocks and interface permissions before reporting readiness. An opt-in dedicated Firefox installation has separate app rules, covering every tab of that installation. MSI removal retains blocks if the service cannot be stopped. These changes are absent from the public MSI.
+
 ### Known limitations
 
-- **Browser Discord and DNS are best-effort, not fail-closed (P0-F/P0-G open).** Browser connections and plaintext DNS can go direct while the service is stopped; running it does not cover every domain/encrypted-DNS path.
-- **Process-identity loss in the engine can route a Discord flow direct (P0-D open).** A connected tunnel does not prove isolation.
+- **Ordinary browsers and delegated DNS have limited coverage (P0-F/P0-G open).** Browser connections and plaintext DNS can go direct while the service is stopped; running it does not cover every domain/encrypted-DNS path.
+- **Unidentified connections.** Unidentified TCP/UDP flows reaching the TUN use the VPN for public destinations or are rejected in blocking mode. Protected and unknown private or CGNAT destinations are rejected in both modes. This may affect unrelated traffic. All 200 WSL2 NAT flows sampled on an earlier build were unidentified. Live effects of this candidate remain unmeasured.
 - **A brand-new Discord version can connect before enrollment:** a short race remains. Helpers/installers are covered only within known manifest paths and capacity bounds; custom, Downloads and other Temp paths have no persistent-block assurance.
 - **Connections opened before protection can remain direct.** Fully quit Discord from the tray and restart it after enabling protection or changing providers.
 - **Multi-NIC:** health-aware egress failover was added but **has NOT been tested live**. If Internet/DNS breaks with two adapters, run `aurasplit.exe stop` or `aurasplit.exe disable`. `stop` retains enrolled-program blocks; `disable` removes them and lets Discord connect directly.

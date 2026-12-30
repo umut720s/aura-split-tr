@@ -324,7 +324,7 @@ not the `AuraSplitTR` adapter**:
 Process attribution (A17 for `stop`): `aurasplit stop`, then
 `& "$env:ProgramFiles\AuraSplitTR\aurasplit.exe" run --debug *> C:\AuraTest\evidence\<dir>\debug.txt`, Ctrl+C at the
 end, then `aurasplit start`. Look for `found process path` lines with `Discord` and the outbound tag `wg`, and for
-`failed to search process` (= fail-open to the domain rules, architecture §1.7). Count both:
+`failed to search process` (owner unknown). Check for `wg` on public test targets in tunnel mode and rejection in blocking mode or for private test destinations. Count both:
 `Select-String -Path debug.txt -Pattern 'found process path.*Discord' | Measure-Object` and
 `Select-String -Path debug.txt -Pattern 'failed to search process' | Measure-Object`. The debug file contains every
 destination – private.

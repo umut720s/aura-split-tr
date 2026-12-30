@@ -58,6 +58,14 @@ genel kamu beta kapısı **KAPALI**. Altı bulgunun kod düzeltmesi, ağ kabulü
   kopyası eksik/farklıysa INCONCLUSIVE verir. Fiziksel kayıt koruma aktivasyonu
   öncesinde başlayabilir; TUN sonradan doğrulanmış bileşen eşlemesiyle eklenir.
   Gerekli TUN/paket kanıtı hiç görünmezse INCONCLUSIVE kalır.
+### 30 Aralık 2026 güncellemesi · Genel yayın bekliyor
+
+- P0-A/H ve P1-C için canlı AppID, koşul, katman, ağırlık ve arayüz doğrulaması eklendi. Okunamayan veya yalnızca önbellekte görülen kural hazır durumuna yetmez.
+- P0-B için birleştirilmiş veya çelişkili kontrol kayıtları, eksik DNS verisi ve boş WireGuard paketleri sıkılaştırıldı. P0-C için süreç kapatma sırasında başlama zamanı tekrar denetlenir.
+- P0-D için TUN içindeki sahipsiz TCP/UDP ve DNS, tünel veya ret işlemine tabidir. Özel hedefe korunan ya da sahipsiz bağlantı reddedilir. Yanlış süreç atfı hâlâ açık. P0-E için kısa güncelleme aralıklarında eski engeller tutulur. Yeni bir yolun ilk bağlantısı henüz garanti altında değildir.
+- P0-F/G için özel Firefox denemesi ve DNS yönlendirici testleri eklendi. Normal tarayıcılar ve hizmet durmuşken Windows DNS yolu açık kalır.
+- P1-A için hizmet hatalarında MSI engel silme işlemi durur. Geri alma sırasında kayıtlı yollar doğrulanır. P1-B/D için aynı arayüzde ağ geçidi ve IPv6 değişiklikleri izlenir.
+- [Aday test notları ve kalan kanıtlar](../RELEASE_CANDIDATE.md) geçerlidir. Önceki bölümlerdeki bulgular tarihsel başlangıç durumudur.
 
 Regresyon testleri sentetiktir. `internal/wfp` ve `internal/paths` test binary'leri
 yerelde çalıştırılmaz; CI içindir. WFP/BFE, servis/recover/setup, süreç kapatma,

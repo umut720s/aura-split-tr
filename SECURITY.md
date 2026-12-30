@@ -4,6 +4,8 @@
 >
 > 30 December 2026 · The only public build is v0.1.0-beta, with known risks. v0.1.1-beta is unreleased. The source-level protections below do not apply retroactively.
 
+[Test adayının kapsamı ve doğrulama sınırları](docs/RELEASE_CANDIDATE.md) · [Candidate review](https://github.com/umut720s/aura-split-tr/pull/1)
+
 ## Deneysel beta — doğrulama kapsamı
 
 **v0.1.1-beta üretime hazır değildir; exe/MSI imzasızdır ve bağımsız paket düzeyi doğrulaması yoktur.** Yalnızca tek Windows 11 x64 bilgisayarda test edildi. İlk kayıtlar IPv4-only Ethernet ve Kaspersky Plus açıkken alındı; sonraki R3/R4 denemeleri iki fiziksel adaptörü kapsar.
@@ -122,25 +124,24 @@ R3'te iki adaptörle DNS/İnternet kesildi; R4'te ikisi de İnternet erişimine 
 - **Temiz derleme.** `-trimpath -buildvcs=false` ile derlenir; binary içinde
   derleyen kişinin yerel yolları bulunmaz. (İstisna: gömülü üst akış **wintun** DLL'i,
   kendi yazarının derleme ortamına ait bir PDB yolu içerir; bu üst akıştan gelir.)
-- **Sınırlı kalıcı WFP engelleri.** Yalnızca manifestteki keşfedilmiş, AppID'si çözülmüş ve politikası başarıyla uygulanmış tam yolların yeni off-TUN bağlantılarını engellemeyi amaçlar. Manifest desktop/updater, bilinen helper yolları ve kök/SquirrelTemp kurucularıyla sınırlıdır; özel konumlar kapsam dışıdır. Politika bütçesi toplam 256, profil başına 32 programdır; eksik kapsam `status` ile bildirilir. Hizmet durunca dinamik TUN izni kaybolur, kalıcı engeller kalır. **Bu, uçtan uca fail-closed güvencesi değildir:** engine kimlik kaybı (P0-D), enrollment yarışı ve eski akış sınırları sürer.
+- **Sınırlı kalıcı WFP engelleri.** Yalnızca manifestteki keşfedilmiş, AppID'si çözülmüş ve politikası başarıyla uygulanmış tam yolların yeni off-TUN bağlantılarını engellemeyi amaçlar. Manifest desktop/updater, bilinen helper yolları ve kök/SquirrelTemp kurucularının yanı sıra isteğe bağlı özel Firefox kökündeki doğrulanan EXE dosyalarını içerir. Diğer konumlar kapsam dışıdır. Politika bütçesi toplam 1024, profil başına 128 programdır; eksik kapsam `status` ile bildirilir. Hizmet durunca dinamik TUN izni kaybolur, kalıcı engeller kalır. **Bu, uçtan uca fail-closed güvencesi değildir:** engine kimlik kaybının kalan yolları (P0-D), enrollment yarışı ve eski akış sınırları sürer.
 - **Bağlantı durumu izolasyon kanıtı değildir.** `status` hizmeti, tüneli, bağlantı probe'unu ve kapsamı ayrı gösterir. `VPN_CONNECTIVITY_VERIFIED` bağlantı kontrolünün sonucudur; `PROTECTION_READY` politika/kapsam/eski süreç kapısı durumudur. Hiçbiri paket düzeyi doğrulaması değildir. Tünel başlatılamazsa eşleşen trafik için reject yapılandırması ve yeniden deneme uygulanır; sınıflandırılamayan akışlar ve DNS için genel engelleme güvencesi yoktur.
 
 ### DNS ve browser — best-effort
 
-**Tarayıcı Discord ve DNS fail-closed değildir (P0-F/P0-G açık).** Çalışan hizmet listeli Discord adlarını tünel içi çözücüye yönlendirmeye çalışır; liste dışı sorgular, Windows DNS Client üzerinden kaybolan çağırıcı kimliği ve şifreli DNS/domain görünürlüğü kapsamı sınırlar. Hizmet durmuşken açık metin DNS ve browser Discord doğrudan bağlantıları kaydedildi.
+**Normal tarayıcılar ve sistem DNS sorguları doğrudan çıkabilir (P0-F/P0-G açık).** Çalışan hizmet listeli Discord adlarını tünel içi çözücüye yönlendirmeye çalışır; liste dışı sorgular, Windows DNS Client üzerinden kaybolan çağırıcı kimliği ve şifreli DNS/domain görünürlüğü kapsamı sınırlar. Hizmet durmuşken açık metin DNS ve browser Discord doğrudan bağlantıları kaydedildi.
 
 ### Korunmayanlar (bilinen fail-open pencereleri)
 
-- **Kapsam dışı yollar.** Tarayıcı, özel konuma kopyalanmış Discord ve manifest dışındaki kurucu/yardımcılar için kalıcı engelleme güvencesi yoktur. Süreç/alan adı fallback yönlendirmesi doğrulanmış enrollment değildir; başarısız policy veya eksik keşif hazır koruma sayılmaz.
+- **Kapsam dışı yollar.** Normal tarayıcılar, özel konuma kopyalanmış Discord ve manifest dışındaki kurucu/yardımcılar için kalıcı engelleme güvencesi yoktur. Süreç/alan adı fallback yönlendirmesi doğrulanmış enrollment değildir; başarısız policy veya eksik keşif hazır koruma sayılmaz.
 - **Yeni sürüm yarışı.** Yeni Discord sürümü ilk bağlantısından önce enrollment tamamlanmazsa doğrudan çıkabilir. Watcher/tarama gecikmeyi azaltır, ilk bağlantıyı engelleyen bir yürütme sınırı sağlamaz; hizmet durmuşken hazırlanmış sürüm de bir sonraki uzlaştırmaya kadar kapsanmayabilir. Helpers/installers yalnızca bilinen manifest yolları ve kapasite sınırları içinde kapsanır (P0-E kısmen açık).
 - **Önceden açılmış bağlantılar.** Etkinleştirme veya sağlayıcı değişimi sonrasında Discord'u tepsiden tamamen kapatıp yeniden başlatın. Eski süreç kapısı kapsamı daraltır, paketle doğrulanmış TCP/UDP sonlandırma güvencesi vermez.
 - **DNS, hizmet çalışmıyorken.** Discord'un `discord.com` gibi ad sorguları Windows DNS
   İstemcisi (svchost) üzerinden gider; WFP bunları Discord'a bağlayamaz. Hizmet
   çalışmıyorken bu sorgular ISS çözücüsüne açık metin gidebilir (bağlantının kendisi
   engellenmesi amaçlanır; kapsam sınırları yukarıdadır).
-- **sing-box içindeki yönlendirme hatası.** Hizmet çalışırken bir Discord bağlantısının
-  süreç bilgisi okunamazsa ve hedef bir Discord alan adı değilse sing-box onu `direct`
-  çıkışa gönderebilir; bu soket `aurasplit.exe`'ye aittir, WFP onu Discord'a bağlayamaz.
+- **Sahipsiz bağlantılar.** TUN'a ulaşan sahipsiz TCP/UDP akışları ve yakalanmış sahipsiz DNS sorguları, korunan uygulamalar gibi işlenir. Özel ağ hedefleri ve CGNAT için bağlantı reddedilir. Bu sınır WSL2 NAT dahil ilgisiz uygulamaları etkileyebilir. Hatalı süreç atfı, Windows'un TUN dışında yönlendirdiği akışlar ve sistem DNS istemcisinin liste dışı sorguları açık kalır.
+- **Özel Firefox.** Yönetici denetimindeki ayrı dizin ve kilitli DoH şablonu gereklidir. Kalıcı loopback izni verilmez. Başka bir profile aktarılan bağlantılar, henüz yüklenmemiş kullanıcı kayıtları ve Firefox'un gerçekte uyguladığı ayarlar ayrıca denetlenmelidir.
 - **Başka güvenlik yazılımları.** Daha yüksek ağırlıklı bir alt katmanda "hard permit"
   kullanan başka bir VPN/güvenlik duvarı Discord engelini aşabilir (test edilmedi).
 - **Program dosyası silinirse.** Kalıcı kurallar kayıtlı yollar için kalır; bu tüm Discord trafiğinin engellendiği anlamına gelmez. Çözüm: aynı
@@ -224,7 +225,7 @@ files, `profile.json`, private/preshared keys, WARP tokens or unredacted logs. T
 within 7 days, triage within 14 days, fix and coordinated disclosure within
 90 days. Only the latest release is supported.
 
-Known limitations: browser Discord and DNS are **best-effort, not fail-closed (P0-F/P0-G open)**. Process-identity loss in the engine can route a Discord flow direct (P0-D open). Persistent WFP blocks cover only successfully enrolled manifest paths within capacity bounds, including known helpers and root/SquirrelTemp installers; they do not establish end-to-end isolation. New versions can connect before enrollment; custom/Downloads/other Temp paths have no persistent-block assurance. Fully quit Discord from the tray and restart it after enabling protection or changing providers: pre-existing connections may remain direct. Neither a successful connectivity probe nor `PROTECTION_READY` proves packet isolation.
+Known limitations include ordinary browsers, delegated DNS, misattributed connections and the first connection of a newly installed executable. The candidate rejects private targets for protected or unidentified flows reaching the TUN. Unidentified public TCP/UDP can use the VPN or be blocked, including WSL2 NAT. The optional dedicated Firefox path covers enrolled executables only. Its policy file is checked separately from actual browser behavior. Fully exit Discord and the dedicated browser before activation. Neither a connectivity probe nor a readiness check proves isolation.
 
 See [README limitations](README.md#known-limitations), the [isolation audit](docs/audits/network_isolation_audit.md), [remediation plan / P0 progress](docs/audits/security_remediation_plan.md#p0-progress) and [multi-NIC analysis](docs/audits/r3_multinic_analysis.md). Experimental publication does not close findings or satisfy the security acceptance gate.
 
