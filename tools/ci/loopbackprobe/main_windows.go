@@ -17,7 +17,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 3 || (os.Args[1] != "udp" && os.Args[1] != "tcp") {
+	if len(os.Args) != 4 || len(os.Args[3]) == 0 || len(os.Args[3]) > 64 ||
+		(os.Args[1] != "udp" && os.Args[1] != "tcp") {
 		os.Exit(2)
 	}
 	dst, err := netip.ParseAddrPort(os.Args[2])
@@ -27,7 +28,7 @@ func main() {
 	c, err := net.DialTimeout(os.Args[1], dst.String(), 2*time.Second)
 	if err == nil {
 		if err = c.SetWriteDeadline(time.Now().Add(2 * time.Second)); err == nil {
-			_, err = c.Write([]byte("aura-loopback"))
+			_, err = c.Write([]byte(os.Args[3]))
 		}
 		_ = c.Close()
 	}

@@ -5,6 +5,7 @@ package wfp
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -16,13 +17,17 @@ import (
 	"testing"
 	"time"
 
+	"aurasplit/internal/browser"
+	"aurasplit/internal/manifest"
+	"aurasplit/internal/paths"
+
 	"golang.org/x/sys/windows"
 )
 
 // TestHostedWFPSandbox uses real ALE filters, never user applications. The
-// unmodified product permits loopback, so the negative control intentionally
-// removes only those permits in a fresh provider. No inference about a real
-// VPN, WAN traffic, DNS or Discord follows from this loopback test.
+// dedicated browser exercises the unchanged production block. The Discord
+// fixture separately tests detection and repair of missing loopback permits.
+// No inference about a real VPN, WAN traffic, DNS or browser follows.
 func TestHostedWFPSandbox(t *testing.T) {
 	const repo = "umut720s/aura-split-tr"
 	if os.Getenv("GITHUB_ACTIONS") != "true" || os.Getenv("RUNNER_ENVIRONMENT") != "github-hosted" ||
@@ -41,6 +46,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 		}
 	}
 	assertHostedNamespaceEmpty(t)
+	browserProbe := hostedBrowserFixture(t, target)
 	// No parallel tests. Even on failure, only our random provider can
 	// be removed. A terminated job discards the entire runner.
 	oldProvider, oldSubLayer := providerKeyWin, subLayerKeyWin
@@ -58,7 +64,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 	ProviderKey, SubLayerKey = Key(providerKeyWin), Key(subLayerKeyWin)
 	assertHostedNamespaceEmpty(t)
 	f := New()
-	paths := []string{target}
+	paths := []string{target, browserProbe}
 	apply := func() {
 		t.Helper()
 		if _, err := f.Apply(paths, AddOnly); err != nil {
@@ -69,6 +75,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 		}
 	}
 	send("baseline", target, false)
+	send("dedicated browser baseline", browserProbe, false)
 	send("baseline", control, false)
 	t.Cleanup(func() {
 		if err := f.RemoveAll(); err != nil {
@@ -77,7 +84,14 @@ func TestHostedWFPSandbox(t *testing.T) {
 	})
 	apply()
 	send("production loopback exception", target, false)
-	checkHostedDynamicSession(t, f, paths)
+	send("dedicated browser production block", browserProbe, true)
+	send("independent app under browser block", control, false)
+	checkHostedDynamicSession(t, f, paths, func() {
+		send("dedicated browser permitted on matching loopback LUID", browserProbe, false)
+	})
+	send("dedicated browser after permit closure", browserProbe, true)
+	send("independent app after permit closure", control, false)
+	// Only the subsequent Discord repair scenario modifies filters by hand.
 	removeHostedLoopbackPermits(t, f, target)
 	if err := f.Verify(paths); err == nil {
 		t.Fatal("readback accepted missing loopback permits")
@@ -91,11 +105,56 @@ func TestHostedWFPSandbox(t *testing.T) {
 	}
 	assertHostedNamespaceEmpty(t)
 	send("after teardown", target, false)
+	send("dedicated browser after teardown", browserProbe, false)
 }
 
-// Use the real loopback LUID as a stand-in only for permit readback. This
-// checks native condition encoding and dynamic session lifetime, not routing.
-func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string) {
+// The copied probe matches the opt-in browser's production path. Never open
+// an existing installation, overwrite files or recursively delete anything.
+func hostedBrowserFixture(t *testing.T, source string) string {
+	t.Helper()
+	const name = "firefox.exe"
+	dir := filepath.Join(filepath.Dir(paths.InstallDir()), browser.Directory)
+	exe := filepath.Join(dir, name)
+	if manifest.Class(exe) != manifest.BrowserClass {
+		t.Fatal("dedicated browser fixture does not match the application manifest")
+	}
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatalf("refusing pre-existing or inaccessible browser directory: %v", err)
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(dir); err != nil {
+			t.Errorf("remove empty browser fixture directory: %v", err)
+		}
+	})
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = root.Close() })
+	src, err := os.Open(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	dst, err := root.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := root.Remove(name); err != nil {
+			t.Errorf("remove synthetic browser probe: %v", err)
+		}
+	})
+	_, copyErr := io.Copy(dst, src)
+	if err := errors.Join(copyErr, dst.Close()); err != nil {
+		t.Fatal(err)
+	}
+	return exe
+}
+
+// Use the loopback LUID to exercise the same interface-scoped permit path
+// as the tunnel. This checks native enforcement and dynamic session lifetime.
+func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string, whilePermitted func()) {
 	t.Helper()
 	interfaces, err := net.Interfaces()
 	if err != nil {
@@ -131,6 +190,7 @@ func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string) {
 	if err := f.VerifyTunnel(paths, luid+1); err == nil {
 		t.Fatal("readback accepted the wrong interface")
 	}
+	whilePermitted()
 	if err := p.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -226,14 +286,17 @@ func (r hostedReceiver) probe(t *testing.T, phase, exe string, blocked bool) {
 	defer cancel()
 	network := r.addr.Network()
 	t.Logf("%s: %s %s, expect block=%t", phase, network, r.addr, blocked)
-	out, err := exec.CommandContext(ctx, exe, network, r.addr.String()).CombinedOutput()
+	// A late packet from another phase cannot satisfy this positive check.
+	payload := rand.Text()
+	cmd := exec.CommandContext(ctx, exe, network, r.addr.String(), payload)
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot")}
+	out, err := cmd.CombinedOutput()
 	var exit *exec.ExitError
 	denied := errors.As(err, &exit) && exit.ExitCode() == 10
 	// A client timeout, reset or crash is never evidence of a block.
 	if (blocked && !denied) || (!blocked && err != nil) {
 		t.Fatalf("%s: %s sender error=%v, WSAEACCES=%t: %s", phase, network, err, denied, out)
 	}
-	const payload = "aura-loopback"
 	buf := make([]byte, len(payload)+1)
 	deadline := time.Now().Add(time.Second)
 	var n int

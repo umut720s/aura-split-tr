@@ -26,6 +26,7 @@ if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administra
 if ((Get-Service -Name BFE).Status -ne 'Running') { throw 'BFE is not running.' }
 
 $install = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'AuraSplitTR'
+$browserFixture = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'AuraSplitTR-Browser'
 $data = Join-Path ([Environment]::GetFolderPath('CommonApplicationData')) 'AuraSplitTR'
 $exe = Join-Path $install 'aurasplit.exe'
 $eventSource = 'HKLM:\SYSTEM\CurrentControlSet\Services\EventLog\Application\AuraSplitTR'
@@ -38,7 +39,7 @@ function Assert-AuraCleanRunner {
     if (Get-CimInstance -ClassName Win32_Service -Filter "Name='AuraSplitTR'") {
         throw 'Unexpected AuraSplitTR service.'
     }
-    foreach ($item in @($install, $data, $serviceKey, $eventSource, $shortcut)) {
+    foreach ($item in @($install, $browserFixture, $data, $serviceKey, $eventSource, $shortcut)) {
         if (Test-Path -LiteralPath $item) { throw "Unexpected AURA state at $item" }
     }
 }
@@ -82,6 +83,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Sandbox go vet failed.' }
 go build -tags $tags -o $client ./tools/ci/loopbackprobe
 if ($LASTEXITCODE -ne 0) { throw 'Could not build loopback probe.' }
 Copy-Item -LiteralPath $client -Destination $control
+# Go creates the dedicated-browser fixture exclusively, then removes only
+# its own probe and empty directory. Require a clean host again before MSI.
 $results = go test -count=1 -v -timeout=120s -tags $tags -run '^TestHostedWFPSandbox$' ./internal/wfp 2>&1
 $code = $LASTEXITCODE
 $results
