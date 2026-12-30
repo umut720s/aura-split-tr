@@ -703,7 +703,15 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 				return nil, terminal(closeErr)
 			}
 			if permitErr != nil {
-				logf("WARN", "close Discord tunnel permit before rebuild: "+permitErr.Error())
+				// Do not reuse a tunnel identity while a stale permit may
+				// survive. The guard retains failed sessions for cleanup.
+				err := fmt.Errorf("close Discord tunnel permit before rebuild: %w", permitErr)
+				if cerr := closeBounded(next); cerr != nil {
+					err = errors.Join(err, cerr)
+				}
+				logf("ERROR", err.Error())
+				report(StateError, err.Error())
+				return nil, err
 			}
 			if closeErr != nil {
 				logf("WARN", "close tunnel before rebuild: "+closeErr.Error())

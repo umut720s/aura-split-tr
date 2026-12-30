@@ -458,8 +458,15 @@ func runProber(ctx context.Context, c *http.Client, url string, requireWARP bool
 					cur = ProbeResult{State: ConnDisconnected, Detail: "fiziksel bağlantı yok", Time: time.Now().UTC(), Verified: cur.Verified}
 					report(cur)
 				}
-			} else if changed && done == nil {
-				t.Reset(extraProbeDelay(lastProbe, time.Now()))
+			} else if changed {
+				// A successful observation on the old link cannot establish
+				// connectivity through the new gateway. Invalidate it even
+				// while cancellation of an in-flight probe is pending.
+				cur = ProbeResult{State: ConnConnecting, Detail: "ağ yolu değişti", Time: time.Now().UTC(), Verified: cur.Verified}
+				report(cur)
+				if done == nil {
+					t.Reset(extraProbeDelay(lastProbe, time.Now()))
+				}
 			}
 		case <-t.C:
 			if linkErr == nil && !link.up {

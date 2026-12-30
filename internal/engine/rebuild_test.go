@@ -213,6 +213,29 @@ func TestRunRebuildOnDisconnect(t *testing.T) {
 	}
 }
 
+func TestRunNoHandoverOnPermitCloseFailure(t *testing.T) {
+	events, opts := rebuildFakes(t, script{}, disconnectOnce("tunnel#1"))
+	closeFailure := errors.New("permit close failed")
+	opts.OnTunnelUp = func() (io.Closer, error) {
+		return closerFunc(func() error {
+			events.add("permit close failed")
+			return closeFailure
+		}), nil
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var sl stateLog
+	opts.OnState = cancelOnNth(2, cancel, &sl)
+	err := Run(ctx, testProfile(t, profile.ProviderWARP), opts)
+	if !errors.Is(err, closeFailure) || !strings.Contains(sl.String(), string(StateError)) {
+		t.Fatalf("unexpected shutdown: err=%v, states=%s", err, sl.String())
+	}
+	got := joined(events.get())
+	if !strings.HasSuffix(got, "prepare tunnel#2|permit close failed|close tunnel#1|close tunnel#2") || strings.Contains(got, "start tunnel#2") {
+		t.Fatalf("unsafe handover: %s", got)
+	}
+}
+
 // A change of the host IPv6 capability (checked periodically) rebuilds the
 // tunnel once; the replacement is built for the new value, so it is stable.
 func TestRunRebuildOnHostIPv6Change(t *testing.T) {

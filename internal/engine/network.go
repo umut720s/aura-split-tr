@@ -7,8 +7,9 @@ const networkCheckInterval = 10 * time.Second
 // physicalNetwork is a read-only snapshot of the usable IPv4 default interface.
 // No default route is treated as link down; table errors leave status unchanged.
 type physicalLink struct {
-	index uint32
-	up    bool
+	index   uint32
+	up      bool
+	gateway [4]byte
 }
 
 var physicalNetwork = detectPhysicalNetwork

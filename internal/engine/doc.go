@@ -31,9 +31,14 @@
 //   - Every listed Discord domain (DiscordDomains, DiscordHosts) goes to "wg"
 //     from any process, browsers included. The profile's legacy
 //     TunnelBrowserDiscord field no longer changes anything.
-//   - Everything else uses "direct"; LAN/link-local/multicast never enter TUN.
+//   - TCP/UDP flows whose owning process could not be identified are treated
+//     like Discord (P0-D). This can include WSL2 NAT traffic.
+//   - For either class, private/CGNAT destinations reaching TUN are rejected
+//     in both modes. Known unrelated processes retain direct LAN access.
+//     Link-local, multicast, and more-specific OS routes can bypass TUN.
+//     Only enrolled processes have the separate WFP protection layer.
 //   - DNS queries for the listed Discord domains (and from Discord processes,
-//     where the source process is visible) are answered by a resolver reached
+//     or when TUN owner lookup fails) are answered by a resolver reached
 //     through the tunnel; DNS reverse mapping lets route rules recognise
 //     those names on connections that cannot be sniffed. All other names use
 //     the system ("local") resolver.

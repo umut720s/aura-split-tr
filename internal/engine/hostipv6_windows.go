@@ -124,7 +124,11 @@ func readRoutes(family uint16) ([]routeRow, error) {
 		if err != nil {
 			continue
 		}
-		out = append(out, routeRow{ifIndex: r.InterfaceIndex, prefix: pfx, metric: r.Metric})
+		row := routeRow{ifIndex: r.InterfaceIndex, prefix: pfx, metric: r.Metric}
+		if pfx == defaultV4 && r.NextHop.Family == windows.AF_INET {
+			row.gateway4 = (*windows.RawSockaddrInet4)(unsafe.Pointer(&r.NextHop)).Addr
+		}
+		out = append(out, row)
 	}
 	return out, nil
 }

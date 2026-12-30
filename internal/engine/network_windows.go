@@ -29,6 +29,5 @@ func detectPhysicalNetwork() (physicalLink, error) {
 		ifaces[r.ifIndex] = ifaceRow{up: row.OperStatus == windows.IfOperStatusUp,
 			ifType: row.Type, v4OK: true, v4Connected: ip.Connected != 0, v4Metric: ip.Metric}
 	}
-	idx, up := defaultV4Interface(ifaces, routes)
-	return physicalLink{index: idx, up: up}, nil
+	return defaultV4Link(ifaces, routes), nil
 }

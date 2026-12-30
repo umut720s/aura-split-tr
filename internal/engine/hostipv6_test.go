@@ -222,6 +222,16 @@ func TestDefaultV4Interface(t *testing.T) {
 			t.Errorf("%s: got %d,%v want %d,%v", c.name, got, ok, c.want, c.ok)
 		}
 	}
+	// Same adapter, multiple gateways: only the winning route influences
+	// the link identity. Equal metrics preserve table order.
+	routes := []routeRow{
+		{ifIndex: a, prefix: defaultV4, metric: 30, gateway4: [4]byte{192, 0, 2, 1}},
+		{ifIndex: a, prefix: defaultV4, metric: 10, gateway4: [4]byte{192, 0, 2, 2}},
+		{ifIndex: b, prefix: defaultV4, metric: 25, gateway4: [4]byte{192, 0, 2, 3}},
+	}
+	if got := defaultV4Link(ifaces, routes); !got.up || got.index != a || got.gateway != routes[1].gateway4 {
+		t.Fatalf("incorrect gateway selected: %+v", got)
+	}
 	// Moving the IPv4 default to the IPv6-capable adapter flips the answer.
 	addrs := []addrRow{{ifIndex: b, addr: netip.MustParseAddr("2001:db8::1"), preferred: true}}
 	v6 := []routeRow{r(b, 0, "::/0")}
