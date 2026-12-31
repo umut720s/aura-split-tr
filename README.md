@@ -91,7 +91,7 @@ Telemetri yoktur. WARP kaydı Cloudflare'e açık anahtar ve kayıt bilgileri g�
 
 Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM erişimiyle, günlükler aynı klasörde yerelde tutulur. Hata günlükleri alan adı/IP içerebilir; paylaşmadan önce kişisel bilgileri ve gizli değerleri temizleyin. `.conf`, profil veya özel anahtar paylaşmayın.
 
-[Hata bildirimi](https://github.com/umut720s/aura-split-tr/issues) · [Özel güvenlik bildirimi](SECURITY.md) · [Mimari](ARCHITECTURE.md) · [Derleme](docs/BUILD.md) · [Katkı](CONTRIBUTING.md)
+[Hata bildirimi](https://github.com/umut720s/aura-split-tr/issues) · [Özel güvenlik bildirimi](SECURITY.md) · [Mimari](ARCHITECTURE.md) · [Derleme](docs/BUILD.md) · [İmzalama politikası](docs/BUILD.md#code-signing-policy) · [Katkı](CONTRIBUTING.md)
 
 **GPL-3.0-or-later · Copyright (C) 2026 AURA Split TR contributors**, olduğu gibi ve garantisiz sunulur. Yerel yasalara ve sağlayıcı koşullarına uyun. Discord, Proton, Cloudflare veya WireGuard ile bağlantılı/onaylı değildir. sing-box/sing-tun, wireguard-go, Wintun, wireguard-windows, wgcf/warp-plus, WiX ve go-winres projelerine teşekkürler. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Üçüncü taraf lisansları](THIRD_PARTY_LICENSES.md) · [Markalar](TRADEMARKS.md)
 
@@ -157,6 +157,10 @@ Run administrator PowerShell; commands below are alternatives:
 `status` reports service/tunnel/probe/coverage separately, without proving packet isolation. `stop` retains persistent blocks and automatic startup. `disable` asks for confirmation, disables startup, stops and removes blocks. `recover` attempts emergency block removal without confirmation, even with a broken profile/missing service; it disables/stops an existing service. Discord can go direct after block removal. Use `start` to restore automatic startup and the tunnel; fully restart Discord afterwards.
 
 Uninstall via **Settings → Apps → AURA Split TR → Uninstall**. Normal removal cleans service, rules, files and the private-key data folder. Unexpected/untrusted content or quarantine folders may remain for manual inspection. Downloaded configs are not removed. If removal fails and Discord stays blocked, verify and repair/reinstall the same MSI version, run full-path `recover`, then uninstall again. Forced failure/rollback and recovery error paths have not been tested live.
+
+### Code signing policy
+
+The public beta and the local test candidate are unsigned. No antivirus vendor approval is claimed. [Signing requirements and verification](docs/BUILD.md#code-signing-policy) apply to future release candidates. Report a genuine detection privately and leave antivirus protection enabled.
 
 No telemetry. WARP registration and connectivity/physical-egress health checks make network requests; endpoint bootstrap DNS may go outside the tunnel. The VPN provider sees connection metadata. Local logs may contain hosts/IPs: redact before sharing, and never share configs, profiles or keys. This is not an anonymity tool.
 

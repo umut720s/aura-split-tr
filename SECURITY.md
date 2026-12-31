@@ -148,11 +148,11 @@ R3'te iki adaptörle DNS/İnternet kesildi; R4'te ikisi de İnternet erişimine 
   programı yeniden indirip `aurasplit.exe recover` çalıştırmak (sağlayıcı GUID'i
   programa gömülüdür: `4699124e-3633-487f-90c5-77e86738322c`).
 - **VPN sağlayıcısı** (Cloudflare, Proton veya kullandığınız WireGuard sunucusu) tünelden
-  geçen Discord trafiğinin meta verilerini (hedef IP, zaman, hacim) görebilir. Discord
-  trafiği zaten TLS ile şifrelidir, ancak sağlayıcıya güvenmeniz gerekir.
+  geçen tüm trafiğin meta verilerini (hedef IP, zaman, hacim) görebilir. İçeriğin gizliliği
+  uygulamanın kendi şifrelemesine de bağlıdır.
 - **Yerel yönetici** (veya yönetici yetkisiyle çalışan kötü amaçlı yazılım) profil
   dosyasını ve özel anahtarı okuyabilir.
-- **Discord dışındaki trafik** tünelden geçmez; bu bir gizlilik/anonimlik aracı değildir.
+- **Discord dışındaki trafik de tünele girebilir.** TUN’a ulaşan ve sahibi belirlenemeyen bağlantılar, korunan adlarla eşleşen trafik ve özel Firefox kurulumunun diğer sekmeleri buna dahildir. WSL2 ve yerel ağ erişimi etkilenebilir. Bu bir anonimlik aracı değildir.
 - İndirdiğiniz orijinal `.conf` dosyası özel anahtarı içerir; kurulumdan sonra silmek
   kullanıcının sorumluluğundadır.
 - Yerel ağınızdaki ve ISS'nizdeki gözlemciler bir VPN sunucusuna bağlandığınızı görebilir.

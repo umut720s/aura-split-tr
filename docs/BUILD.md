@@ -139,7 +139,13 @@ tagged commit. Each release has `SHA256SUMS.txt` and a GitHub build provenance
 attestation for `aurasplit.exe`, `AuraSplitTR-<version>-x64.msi` and the zip.
 The `.exe` and the `.msi` are **not** Authenticode-signed yet.
 
-### Code signing (prepared, not configured)
+### Code signing policy
+
+Signing is not configured. The repository owner is responsible for selecting
+the signing provider and approving the exact source revision. No third party
+has approved these builds. A signed build still requires a separate review
+of network isolation and the release checklist. See the [privacy and network
+disclosures](../README.md#gizlilik-kaynaklar-ve-lisans).
 
 Sign both `aurasplit.exe` and the embedded cleanup helper `auraclean.exe`
 **before** running `build.ps1 -MsiOnly`. Then sign the MSI. The workflow
