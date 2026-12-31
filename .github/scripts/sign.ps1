@@ -1,47 +1,73 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-#
-# Authenticode-signs one file with signtool and a code-signing certificate
-# supplied as a base64 .pfx in SIGN_CERT_PFX_BASE64 / SIGN_CERT_PASSWORD
-# (GitHub secrets). Used by .github/workflows/release.yml only when
-# vars.AURA_SIGNING_METHOD == 'signtool-pfx'.
-#
-# It fails (never silently continues) when the certificate is missing, when
-# signing fails or when the resulting signature does not verify. It never
-# creates a self-signed or test certificate.
-
+# Sign on a disposable trusted Actions runner, or use an existing private key
+# in CurrentUser\My (including hardware-backed keys) with -UseWindowsStore.
+# No private key material is passed on a command line.
+[CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$Path,
-    [string]$Description = "AURA Split TR"
+    [Parameter(Mandatory)][string]$Path,
+    [string]$Description = 'AURA Split TR',
+    [switch]$UseWindowsStore
 )
-
-$ErrorActionPreference = "Stop"
-
-if (-not $env:SIGN_CERT_PFX_BASE64 -or -not $env:SIGN_CERT_PASSWORD) {
-    throw "Signing requested but SIGN_CERT_PFX_BASE64 / SIGN_CERT_PASSWORD are not set."
-}
-if (-not (Test-Path -LiteralPath $Path)) {
-    throw "File to sign not found: $Path"
-}
+$ErrorActionPreference = 'Stop'
+$file = Get-Item -LiteralPath $Path
+if ($file.PSIsContainer -or $file.Extension -notin '.exe', '.msi') { throw 'Expected an EXE or MSI.' }
+$pin = $env:SIGN_CERT_SHA256
+if ($pin -notmatch '^[0-9a-fA-F]{64}$') { throw 'Missing or invalid SIGN_CERT_SHA256.' }
 $timestamp = $env:SIGN_TIMESTAMP_URL
-if (-not $timestamp) {
-    throw "Signing requested but vars.SIGN_TIMESTAMP_URL (RFC 3161 timestamp server of the CA) is not set."
-}
-
-# Newest x64 signtool from the Windows SDK on the runner.
+if ($timestamp -notmatch '^https?://[^\s]+$') { throw 'Missing or invalid SIGN_TIMESTAMP_URL.' }
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" -ErrorAction SilentlyContinue |
     Sort-Object { [version]($_.Directory.Parent.Name) } -Descending |
     Select-Object -First 1 -ExpandProperty FullName
-if (-not $signtool) { throw "signtool.exe not found (Windows SDK)." }
-
-$pfx = Join-Path $env:RUNNER_TEMP ("sign-" + [guid]::NewGuid().ToString("N") + ".pfx")
-try {
-    [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_CERT_PFX_BASE64))
-    & $signtool sign /fd SHA256 /td SHA256 /tr $timestamp /d $Description /f $pfx /p $env:SIGN_CERT_PASSWORD $Path
-    if ($LASTEXITCODE -ne 0) { throw "signtool sign failed ($LASTEXITCODE) for $Path" }
-} finally {
-    Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
+if (-not $signtool) { throw 'signtool.exe not found (Windows SDK).' }
+if ($UseWindowsStore) {
+    $matchesInStore = @(Get-ChildItem Cert:\CurrentUser\My -CodeSigningCert | Where-Object {
+        $_.HasPrivateKey -and $_.GetCertHashString('SHA256') -eq $pin
+    })
+    if ($matchesInStore.Count -ne 1) { throw 'No unique matching Windows code signing key.' }
+    $cert = $matchesInStore[0]
+} else {
+    if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted' -or $env:GITHUB_EVENT_NAME -ne 'workflow_dispatch' -or
+        $env:GITHUB_REPOSITORY -ne 'umut720s/aura-split-tr' -or $env:GITHUB_REF -ne 'refs/heads/main') {
+        throw 'PFX signing requires a trusted hosted release run from main.'
+    }
+    if (-not $env:SIGN_CERT_PFX_BASE64 -or -not $env:SIGN_CERT_PASSWORD) { throw 'Missing signing credentials.' }
+    try {
+        $bytes = [Convert]::FromBase64String($env:SIGN_CERT_PFX_BASE64)
+        $cert = [Security.Cryptography.X509Certificates.X509CertificateLoader]::LoadPkcs12(
+            $bytes, $env:SIGN_CERT_PASSWORD, [Security.Cryptography.X509Certificates.X509KeyStorageFlags]::UserKeySet)
+    } finally {
+        if ($bytes) { [Array]::Clear($bytes, 0, $bytes.Length) }
+        $env:SIGN_CERT_PFX_BASE64 = $null
+        $env:SIGN_CERT_PASSWORD = $null
+    }
 }
-
-& $signtool verify /pa /v $Path
-if ($LASTEXITCODE -ne 0) { throw "signtool verify failed ($LASTEXITCODE) for $Path" }
-Write-Host "Signed and verified: $Path"
+$store = $null
+$added = $false
+try {
+    if (-not $cert.HasPrivateKey -or $cert.Subject -eq $cert.Issuer -or
+        $cert.GetCertHashString('SHA256') -ne $pin -or $cert.NotBefore -gt (Get-Date) -or
+        $cert.NotAfter -le (Get-Date) -or -not $cert.Verify() -or
+        $cert.Extensions['2.5.29.37'].EnhancedKeyUsages.Value -notcontains '1.3.6.1.5.5.7.3.3') {
+        throw 'Untrusted, ineligible or unexpected code signing certificate.'
+    }
+    if (-not $UseWindowsStore) {
+        $store = [Security.Cryptography.X509Certificates.X509Store]::new('My','CurrentUser')
+        $store.Open('ReadWrite')
+        if ($store.Certificates.Find('FindByThumbprint', $cert.Thumbprint, $false).Count -gt 0) {
+            throw 'Refusing to overwrite a certificate already present on the runner.'
+        }
+        $store.Add($cert)
+        $added = $true
+    }
+    # /sha1 selects the existing certificate by its Windows thumbprint.
+    # Both the file and the RFC 3161 timestamp use SHA-256.
+    & $signtool sign /s My /sha1 $cert.Thumbprint /fd SHA256 /tr $timestamp /td SHA256 /d $Description $file.FullName
+    if ($LASTEXITCODE -ne 0) { throw "SignTool signing failed ($LASTEXITCODE)." }
+} finally {
+    if ($added) { $store.Remove($cert) }
+    if ($store) { $store.Dispose() }
+    $cert.Dispose()
+}
+& $signtool verify /pa /all /tw $file.FullName
+if ($LASTEXITCODE -ne 0) { throw "SignTool verification failed ($LASTEXITCODE)." }
+& "$PSScriptRoot\verify-signature.ps1" -Path $file.FullName -CertificateSHA256 $pin

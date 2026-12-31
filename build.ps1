@@ -10,7 +10,7 @@
 #
 #   -NoMsi    build aurasplit.exe and the embedded-only auraclean.exe
 #   -MsiOnly  skip Go builds and package both existing dist executables
-#             (the release workflow signs the exe in between, see
+#             (the release workflow signs both EXEs in between, see
 #             .github/workflows/release.yml)
 #
 # Reproducibility: the same source tree + the same Go toolchain version + the

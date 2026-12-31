@@ -124,6 +124,9 @@ jobs:
       - name: Build exe + MSI
         run: ./build.ps1 -Version 0.0.0-ci
 
+      - name: Inspect MSI payloads and reject unsigned signature controls
+        run: ./tools/ci/check-signatures.ps1 -Msi dist/AuraSplitTR-0.0.0-ci-x64.msi
+
       # Keep pull_request (never pull_request_target), read-only permissions
       # and no stored credentials. Never install a fork's or a bot's package.
       - name: Hosted Windows sandbox (WFP loopback and unconfigured MSI)
