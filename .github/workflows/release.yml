@@ -180,16 +180,13 @@ jobs:
           SIGN_CERT_PASSWORD: ${{ secrets.SIGN_CERT_PASSWORD }}
         run: ./.github/scripts/sign.ps1 -Path "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi" -Description "AURA Split TR"
 
-      - name: Check embedded payloads and WiX signature
-        run: ./.github/scripts/verify-msi.ps1 -Msi "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi"
-
       - name: Signing status
         run: |
+          $msi = "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi"
           if ($env:AURA_SIGNING_METHOD) {
-            foreach ($file in @('dist/aurasplit.exe', 'dist/auraclean.exe', "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi")) {
-              ./.github/scripts/verify-signature.ps1 -Path $file -CertificateSHA256 $env:SIGN_CERT_SHA256
-            }
+            ./.github/scripts/verify-msi.ps1 -Msi $msi -FinalizeSigned
           } else {
+            ./tools/ci/check-signatures.ps1 -Msi $msi
             Write-Host "::warning::Unsigned test artifacts only. Both AURA executables and the MSI are UNSIGNED."
           }
 
@@ -251,6 +248,12 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          # Detect a tag moved or removed since the reviewed checkout.
+          current=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Refusing draft because the release tag changed." >&2
+            exit 1
+          fi
           # --draft: the release is invisible to the public until a maintainer
           # publishes it manually. --verify-tag: never create a new tag here.
           gh release create "$TAG" out/* \

@@ -373,8 +373,9 @@ func (r hostedReceiver) probe(t *testing.T, phase, exe string, blocked bool) {
 	// A late packet from another phase cannot satisfy this positive check.
 	payload := rand.Text()
 	// A successful UDP Write only queues a datagram. Windows can drop it
-	// after returning success. Observe the receiver on *every* trial and
-	// require working controls on the same socket before and after blocks.
+	// after returning success. Check the bound receiver after the complete
+	// burst, with working controls on the same socket before and after blocks.
+	// Never discard delayed packets: a late delivery must fail the test.
 	// Three independent processes use fresh sockets for negative UDP cases.
 	attempts := 1
 	if blocked && r.udp != nil {

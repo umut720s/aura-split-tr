@@ -160,8 +160,10 @@ provenance are generated. Never ship the cleanup tool separately.
   Set `SIGN_CERT_SHA256` to the 64 hex digits of the SHA-256 digest of
   the public leaf certificate in DER form and `SIGN_TIMESTAMP_URL` to
   the issuer's RFC 3161 URL. Use `./.github/scripts/sign.ps1 -UseWindowsStore
-  -Path <file>` on each file in the order above. After packaging, run
-  `./.github/scripts/verify-msi.ps1 -Msi <file>`. The keys stay in the provider.
+  -Path <file>` on each file in the order above. After signing the MSI, run
+  `./.github/scripts/verify-msi.ps1 -Msi <file> -FinalizeSigned` to verify
+  every signature and refresh `dist/SHA256SUMS.txt`. Discard the pre-signing
+  checksums. The keys stay in the provider.
 - For a CA-authorized exportable key only, create a **protected**
   `release-signing` environment with reviewers and deployment limited to main.
   Store `SIGN_CERT_PFX_BASE64` and `SIGN_CERT_PASSWORD` as environment secrets

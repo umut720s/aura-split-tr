@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Inspect with the pinned WiX tool. Never install the package to verify it.
-param([Parameter(Mandatory)][string]$Msi)
+param(
+    [Parameter(Mandatory)][string]$Msi,
+    [switch]$FinalizeSigned
+)
 $ErrorActionPreference = 'Stop'
 $path = (Get-Item -LiteralPath $Msi).FullName
 $dist = Split-Path -Parent $path
@@ -25,6 +28,19 @@ try {
         throw 'Unexpected or unsigned WiX custom action.'
     }
     Write-Host 'Verified the WiX custom action signature.'
+    if ($FinalizeSigned) {
+        $app = Join-Path $dist 'aurasplit.exe'
+        foreach ($file in @($app, (Join-Path $dist 'auraclean.exe'), $path)) {
+            & "$PSScriptRoot\verify-signature.ps1" -Path $file -CertificateSHA256 $env:SIGN_CERT_SHA256
+        }
+        # build.ps1 -MsiOnly wrote checksums before the MSI was signed.
+        # Only after verifying the signed inputs do we replace this list.
+        $lines = @($app, $path) | ForEach-Object {
+            $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $_).Hash.ToLowerInvariant()
+            "$hash  $([IO.Path]::GetFileName($_))"
+        }
+        [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), (($lines -join "`n") + "`n"), [Text.UTF8Encoding]::new($false))
+    }
 } finally {
     $expectedParent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
     if ($temp.Parent.FullName.TrimEnd('\') -eq $expectedParent -and
