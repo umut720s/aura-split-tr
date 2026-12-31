@@ -372,14 +372,29 @@ func (r hostedReceiver) probe(t *testing.T, phase, exe string, blocked bool) {
 	t.Logf("%s: %s %s, expect block=%t", phase, network, r.addr, blocked)
 	// A late packet from another phase cannot satisfy this positive check.
 	payload := rand.Text()
-	cmd := exec.CommandContext(ctx, exe, network, r.addr.String(), payload)
-	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot")}
-	out, err := cmd.CombinedOutput()
-	var exit *exec.ExitError
-	denied := errors.As(err, &exit) && exit.ExitCode() == 10
-	// A client timeout, reset or crash is never evidence of a block.
-	if (blocked && !denied) || (!blocked && err != nil) {
-		t.Fatalf("%s: %s sender error=%v, WSAEACCES=%t: %s", phase, network, err, denied, out)
+	// A successful UDP Write only queues a datagram. Windows can drop it
+	// after returning success. Observe the receiver on *every* trial and
+	// require working controls on the same socket before and after blocks.
+	// Three independent processes use fresh sockets for negative UDP cases.
+	attempts := 1
+	if blocked && r.udp != nil {
+		attempts = 3
+	}
+	var err error
+	for attempt := 0; attempt < attempts; attempt++ {
+		cmd := exec.CommandContext(ctx, exe, network, r.addr.String(), payload)
+		cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot")}
+		out, sendErr := cmd.CombinedOutput()
+		var exit *exec.ExitError
+		denied := errors.As(sendErr, &exit) && exit.ExitCode() == 10
+		// A client timeout, reset, short write or crash never proves a block.
+		if ctx.Err() != nil || (sendErr != nil && !(blocked && denied)) ||
+			(blocked && r.tcp != nil && !denied) {
+			t.Fatalf("%s: %s sender error=%v, WSAEACCES=%t: %s", phase, network, sendErr, denied, out)
+		}
+		if blocked && r.udp != nil {
+			t.Logf("%s: UDP attempt %d WSAEACCES=%t", phase, attempt+1, denied)
+		}
 	}
 	buf := make([]byte, len(payload)+1)
 	deadline := time.Now().Add(time.Second)
@@ -410,6 +425,7 @@ func (r hostedReceiver) probe(t *testing.T, phase, exe string, blocked bool) {
 		if !errors.Is(err, os.ErrDeadlineExceeded) {
 			t.Fatalf("expected no delivery: n=%d err=%v", n, err)
 		}
+		t.Logf("%s: %s receiver confirmed no delivery within the observation window", phase, network)
 	} else if err != nil || string(buf[:n]) != payload {
 		t.Fatalf("expected synthetic payload: n=%d err=%v", n, err)
 	}

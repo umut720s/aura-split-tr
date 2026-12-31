@@ -8,6 +8,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"os"
@@ -28,7 +29,11 @@ func main() {
 	c, err := net.DialTimeout(os.Args[1], dst.String(), 2*time.Second)
 	if err == nil {
 		if err = c.SetWriteDeadline(time.Now().Add(2 * time.Second)); err == nil {
-			_, err = c.Write([]byte(os.Args[3]))
+			var n int
+			n, err = c.Write([]byte(os.Args[3]))
+			if err == nil && n != len(os.Args[3]) {
+				err = io.ErrShortWrite
+			}
 		}
 		_ = c.Close()
 	}
