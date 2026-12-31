@@ -76,22 +76,31 @@ $fixture = Join-Path $env:RUNNER_TEMP 'aura-ci-fixture'
 $client = Join-Path $fixture 'AppData\Local\SquirrelTemp\DiscordSyntheticSetupCI.exe'
 $control = Join-Path $env:RUNNER_TEMP 'aura-ci-control.exe'
 if ((Test-Path -LiteralPath $fixture) -or (Test-Path -LiteralPath $control)) { throw 'Probe path already exists.' }
-New-Item -ItemType Directory -Path (Split-Path -Parent $client) | Out-Null
-$tags = "$env:BUILD_TAGS,aura_ci_wfp"
-go vet -tags $tags ./tools/ci/loopbackprobe ./internal/wfp
-if ($LASTEXITCODE -ne 0) { throw 'Sandbox go vet failed.' }
-go build -tags $tags -o $client ./tools/ci/loopbackprobe
-if ($LASTEXITCODE -ne 0) { throw 'Could not build loopback probe.' }
-Copy-Item -LiteralPath $client -Destination $control
-# Go creates the dedicated-browser fixture exclusively, then removes only
-# its own probe and empty directory. Require a clean host again before MSI.
-$results = go test -count=1 -v -timeout=120s -tags $tags -run '^TestHostedWFPSandbox$' ./internal/wfp 2>&1
-$code = $LASTEXITCODE
-$results
-if ($code -ne 0 -or -not ($results -match '^--- PASS: TestHostedWFPSandbox \(')) {
-    throw 'WFP loopback controls failed or did not run.'
+$wfpFailed = $false
+try {
+    New-Item -ItemType Directory -Path (Split-Path -Parent $client) | Out-Null
+    $tags = "$env:BUILD_TAGS,aura_ci_wfp"
+    go vet -tags $tags ./tools/ci/loopbackprobe ./internal/wfp
+    if ($LASTEXITCODE -ne 0) { throw 'Sandbox go vet failed.' }
+    go build -tags $tags -o $client ./tools/ci/loopbackprobe
+    if ($LASTEXITCODE -ne 0) { throw 'Could not build loopback probe.' }
+    Copy-Item -LiteralPath $client -Destination $control
+    # Go creates the dedicated-browser fixture exclusively, then removes
+    # only its own probe and empty directory.
+    $results = go test -count=1 -v -timeout=120s -tags $tags -run '^TestHostedWFPSandbox$' ./internal/wfp 2>&1
+    $code = $LASTEXITCODE
+    $results
+    if ($code -ne 0 -or -not ($results -match '^--- PASS: TestHostedWFPSandbox \(')) {
+        throw 'WFP loopback controls failed or did not run.'
+    }
+} catch {
+    $wfpFailed = $true
+    Write-Host '::error title=Hosted WFP::WFP verification failed. The job will fail after the independent MSI checks.'
+    Write-Host $_.Exception.Message
 }
 
+# An independent installer result is useful even on a WFP test failure.
+# Never continue past a dirty host, a failed MSI command or a missing check.
 Assert-AuraCleanRunner
 $installed = $false
 try {
@@ -109,3 +118,4 @@ try {
 }
 Assert-AuraCleanRunner
 Write-Host 'Uninstall verified, including service, files, event source, shortcut and data folder.'
+if ($wfpFailed) { throw 'MSI lifecycle passed, but WFP verification failed.' }

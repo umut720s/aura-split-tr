@@ -194,7 +194,11 @@ func parseFilter(f *fwpmFilter0, fallback Layer) (FilterRecord, bool) {
 			rec.Path = string(b)
 		}
 	}
-	if f.subLayerKey != subLayerKeyWin || f.flags & ^uint32(fwpmFilterFlagPersistent|fwpmFilterFlagDisabled) != 0 ||
+	// BFE can mark an enumerated rule as indexed after Add. This does
+	// not change its conditions or action. All other extra flags,
+	// especially CLEAR_ACTION_RIGHT, must still fail readback.
+	const readbackFlags = fwpmFilterFlagPersistent | fwpmFilterFlagDisabled | fwpmFilterFlagIndexed
+	if f.subLayerKey != subLayerKeyWin || f.flags & ^uint32(readbackFlags) != 0 ||
 		f.weight.typ != fwpUint8 || !parseConditions(f, &rec) {
 		rec.Invalid = true
 	}

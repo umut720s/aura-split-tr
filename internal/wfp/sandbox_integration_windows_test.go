@@ -13,9 +13,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"aurasplit/internal/browser"
 	"aurasplit/internal/manifest"
@@ -68,10 +70,12 @@ func TestHostedWFPSandbox(t *testing.T) {
 	apply := func() {
 		t.Helper()
 		if _, err := f.Apply(paths, AddOnly); err != nil {
-			t.Fatal(err)
+			logHostedFilterShape(t)
+			t.Fatalf("apply: %v", err)
 		}
 		if err := f.Verify(paths); err != nil {
-			t.Fatal(err)
+			logHostedFilterShape(t)
+			t.Fatalf("persistent readback: %v", err)
 		}
 	}
 	send("baseline", target, false)
@@ -83,6 +87,10 @@ func TestHostedWFPSandbox(t *testing.T) {
 		}
 	})
 	apply()
+	// Retain a known-good native comparison for each runner image.
+	if err := logHostedConnectV4(t); err != nil {
+		t.Logf("native comparison unavailable: %v", err)
+	}
 	send("production loopback exception", target, false)
 	send("dedicated browser production block", browserProbe, true)
 	send("independent app under browser block", control, false)
@@ -185,7 +193,8 @@ func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string, whileP
 		t.Fatalf("open dynamic permit: %v", err)
 	}
 	if err := f.VerifyTunnel(paths, luid); err != nil {
-		t.Fatal(err)
+		logHostedFilterShape(t)
+		t.Fatalf("dynamic readback: %v", err)
 	}
 	if err := f.VerifyTunnel(paths, luid+1); err == nil {
 		t.Fatal("readback accepted the wrong interface")
@@ -201,6 +210,89 @@ func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string, whileP
 		t.Fatal(err)
 	}
 	t.Log("dynamic LUID match, mismatch, session closure and persistent readback verified")
+}
+
+func logHostedConnectV4(t *testing.T) error {
+	s, err := platformBackend().Open(false)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	return logHostedLayer(t, s.(*winSession).h, LayerConnectV4)
+}
+
+// Only inspect the freshly generated test provider. Record structural metadata
+// before the production parser normalizes it, never pointers, AppIDs or paths.
+func logHostedFilterShape(t *testing.T) {
+	t.Helper()
+	s, err := platformBackend().Open(false)
+	if err != nil {
+		t.Logf("cannot open BFE diagnostics: %v", err)
+		return
+	}
+	defer s.Close()
+	h := s.(*winSession).h
+	for _, layer := range Layers {
+		if err := logHostedLayer(t, h, layer); err != nil {
+			t.Logf("cannot inspect %s: %v", layer, err)
+		}
+	}
+}
+
+func logHostedLayer(t *testing.T, h uintptr, layer Layer) error {
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	guid, _ := layerGUID(layer)
+	var enum uintptr
+	if err := fwpmFilterCreateEnumHandle0(h, buildEnumTemplate(&pin, guid, false), &enum); err != nil {
+		return err
+	}
+	defer fwpmFilterDestroyEnumHandle0(h, enum)
+	var entries **fwpmFilter0
+	var n uint32
+	if err := fwpmFilterEnum0(h, enum, enumBatch, &entries, &n); err != nil {
+		return err
+	}
+	defer fwpmFreeMemory0((*unsafe.Pointer)(unsafe.Pointer(&entries)))
+	if n > enumBatch || entries == nil {
+		return fmt.Errorf("unexpected enumeration result, count=%d", n)
+	}
+	weight := func(v *fwpValue0) string {
+		if v.typ == fwpUint8 {
+			return fmt.Sprintf("uint8:%d", uint8(v.value))
+		}
+		if v.typ == fwpUint64 && v.value != 0 {
+			return fmt.Sprintf("uint64:%#x", *(*uint64)(unionPtr(v)))
+		}
+		return fmt.Sprintf("type:%d", v.typ)
+	}
+	for _, f := range unsafe.Slice(entries, n) {
+		if f == nil || f.providerKey == nil || *f.providerKey != providerKeyWin {
+			continue
+		}
+		t.Logf("BFE %s layerOK=%t sublayerOK=%t action=%#x flags=%#x weight=%s effective=%s dataBytes=%d conditions=%d",
+			layer, f.layerKey == guid, f.subLayerKey == subLayerKeyWin, f.action.typ, f.flags,
+			weight(&f.weight), weight(&f.effectiveWeight), f.providerData.size, f.numFilterConditions)
+		if f.filterCondition == nil || f.numFilterConditions > 8 {
+			continue
+		}
+		for _, c := range unsafe.Slice(f.filterCondition, f.numFilterConditions) {
+			name, value := "unknown", ""
+			switch c.fieldKey {
+			case guidConditionALEAppID:
+				name = "app"
+			case guidConditionFlags:
+				name = "flags"
+				if c.conditionValue.typ == fwpUint32 {
+					value = fmt.Sprintf(" mask=%#x", uint32(c.conditionValue.value))
+				}
+			case guidConditionIPLocalInterface:
+				name = "interface"
+			}
+			t.Logf("  %s match=%d type=%d%s", name, c.matchType, c.conditionValue.typ, value)
+		}
+	}
+	return nil
 }
 
 func assertHostedNamespaceEmpty(t *testing.T) {

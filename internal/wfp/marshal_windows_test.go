@@ -134,6 +134,32 @@ func TestNativeConditionReadback(t *testing.T) {
 	}
 }
 
+func TestBFEIndexedReadback(t *testing.T) {
+	a := app{path: "example.exe", id: []byte("application-id")}
+	for _, want := range append(persistentFilters([]app{a}), tunnelFilters([]app{a}, 7)...) {
+		var pin runtime.Pinner
+		defer pin.Unpin()
+		f, err := buildFilter(&pin, &want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.flags&0x40 != 0 {
+			t.Fatal("INDEXED is readback metadata, not a requested rule flag")
+		}
+		f.flags |= 0x40 // FWPM_FILTER_FLAG_INDEXED (Windows SDK fwpmtypes.idl)
+		if rec, ok := parseFilter(f, want.Layer); !ok || !rec.matches(want) {
+			t.Fatalf("valid indexed rule rejected: %+v", rec)
+		}
+		for _, bit := range []uint32{0x2, 0x8, 0x20, 0x100, 0x80000000} {
+			f.flags |= bit
+			if rec, ok := parseFilter(f, want.Layer); !ok || rec.matches(want) {
+				t.Fatalf("indexed rule hid an unsafe flag %#x", bit)
+			}
+			f.flags &^= bit
+		}
+	}
+}
+
 func TestNativeConditionDrift(t *testing.T) {
 	for name, modify := range map[string]func(*fwpmFilter0, []fwpmFilterCondition0){
 		"sublayer":      func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.subLayerKey.Data1++ },
