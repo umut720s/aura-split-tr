@@ -150,7 +150,11 @@ disclosures](../README.md#gizlilik-kaynaklar-ve-lisans).
 Sign both `aurasplit.exe` and the embedded cleanup helper `auraclean.exe`
 **before** running `build.ps1 -MsiOnly`. Then sign the MSI. The workflow
 extracts both payloads and matches them to the signed files byte for byte.
-It verifies the WiX custom action separately under its upstream signature.
+It also compares the license and notice files with the source tree and
+verifies the WiX custom action separately under its upstream signature.
+The release embeds the signed Wintun 0.14.1 DLL under its own [distribution
+terms](../THIRD_PARTY_LICENSES.md#t-wintun). Disclose that dependency when
+checking [open-source signing eligibility](https://signpath.org/terms).
 The final check requires a valid timestamped Authenticode signature from
 the same pinned certificate on all three AURA files, before checksums and
 provenance are generated. Never ship the cleanup tool separately.

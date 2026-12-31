@@ -21,6 +21,17 @@ try {
         if ($actual.Hash -ne $expected.Hash) { throw "MSI payload mismatch for $key." }
         Write-Host "MSI payload verified: $key"
     }
+    $docs = @{
+        'File\LicenseTxt' = 'LICENSE'
+        'File\NoticeTxt' = 'NOTICE'
+        'File\ThirdPartyLicenses' = 'THIRD_PARTY_LICENSES.md'
+    }
+    foreach ($key in $docs.Keys) {
+        $expected = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path "$PSScriptRoot\..\.." $docs[$key])
+        $actual = Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $temp.FullName $key)
+        if ($actual.Hash -ne $expected.Hash) { throw "MSI license or notice mismatch for $key." }
+    }
+    Write-Host 'MSI license and notice hashes verified.'
     $util = Get-AuthenticodeSignature -LiteralPath (Join-Path $temp.FullName 'Binary\Wix4UtilCA_X64')
     if ($util.Status -ne 'Valid' -or $util.SignatureType -ne 'Authenticode' -or
         -not $util.TimeStamperCertificate -or

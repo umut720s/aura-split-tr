@@ -35,7 +35,8 @@ with license texts is in THIRD_PARTY_LICENSES.md):
   Copyright (C) WireGuard LLC. Distributed under the Wintun Prebuilt Binaries
   License; see THIRD_PARTY_LICENSES.md.
 
-- WinDivert 2.2.2 driver (embedded by sing-box)
+- WinDivert 2.2.2 driver (excluded from official builds by the
+  with_external_windivert build tag, embedded in other configurations)
   LGPL-3.0 (chosen option of its LGPL-3.0 / GPL-2.0 dual license).
   https://github.com/basil00/WinDivert
 
