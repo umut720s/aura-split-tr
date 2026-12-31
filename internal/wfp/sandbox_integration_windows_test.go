@@ -88,9 +88,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 	})
 	apply()
 	// Retain a known-good native comparison for each runner image.
-	if err := logHostedConnectV4(t); err != nil {
-		t.Logf("native comparison unavailable: %v", err)
-	}
+	logHostedFilterShape(t, LayerConnectV4)
 	send("production loopback exception", target, false)
 	send("dedicated browser production block", browserProbe, true)
 	send("independent app under browser block", control, false)
@@ -212,18 +210,9 @@ func checkHostedDynamicSession(t *testing.T, f *Firewall, paths []string, whileP
 	t.Log("dynamic LUID match, mismatch, session closure and persistent readback verified")
 }
 
-func logHostedConnectV4(t *testing.T) error {
-	s, err := platformBackend().Open(false)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	return logHostedLayer(t, s.(*winSession).h, LayerConnectV4)
-}
-
 // Only inspect the freshly generated test provider. Record structural metadata
 // before the production parser normalizes it, never pointers, AppIDs or paths.
-func logHostedFilterShape(t *testing.T) {
+func logHostedFilterShape(t *testing.T, layers ...Layer) {
 	t.Helper()
 	s, err := platformBackend().Open(false)
 	if err != nil {
@@ -232,7 +221,10 @@ func logHostedFilterShape(t *testing.T) {
 	}
 	defer s.Close()
 	h := s.(*winSession).h
-	for _, layer := range Layers {
+	if len(layers) == 0 {
+		layers = Layers
+	}
+	for _, layer := range layers {
 		if err := logHostedLayer(t, h, layer); err != nil {
 			t.Logf("cannot inspect %s: %v", layer, err)
 		}
