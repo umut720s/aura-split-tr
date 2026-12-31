@@ -5,6 +5,8 @@
 > **Deneysel Windows projesi · Genel kullanıma hazır değil.** AURA Split TR, masaüstü Discord trafiğini Proton VPN, Cloudflare WARP veya tek eşli WireGuard üzerinden yönlendirmeyi amaçlar. Diğer programlar normalde kendi bağlantılarını kullanır.
 >
 > **Yayın durumu · 30 Aralık 2026** — Herkese açık tek paket [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Bilinen sızıntı riskleri nedeniyle hassas kullanım için önermiyoruz. v0.1.1-beta yayımlanmadı. Aşağıdaki özellikler kaynak ağacını anlatır. Eski MSI ve çalıştırılabilir dosyalar daha sonraki korumaları içermez.
+>
+> **31 Aralık 2026 · Kaynak güncellemesi** — Go 1.26.12 ve güncellenen bağımlılıklar `main` dalında. [Taslak PR #1](https://github.com/umut720s/aura-split-tr/pull/1) sahibi belirlenemeyen bağlantıların doğrudan çıkmasını önleyen yönlendirme kuralları, WFP doğrulaması, DNS kısıtları ve Windows kurulum testleri ekliyor. İndirme paketleri değişmedi.
 
 Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary) · [Yayımlanmamış sürüm notları](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
@@ -100,6 +102,8 @@ Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM er
 > **Experimental Windows project · Not ready for general use.** AURA Split TR aims to route desktop Discord through Proton VPN, Cloudflare WARP or a single-peer WireGuard tunnel. Other applications normally use the direct connection.
 >
 > **Release status · 30 December 2026** — The only public package is [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Known leak risks make it unsuitable for sensitive use. v0.1.1-beta is unreleased. The following coverage describes the source tree. Older binaries lack subsequent protections.
+>
+> **31 December 2026 · Source update** — The `main` branch uses Go 1.26.12 and updated dependencies. [Draft PR #1](https://github.com/umut720s/aura-split-tr/pull/1) changes how unidentified flows are routed and adds WFP readback, DNS restrictions and Windows installer tests. Downloads are unchanged.
 
 Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [Unreleased notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
 
