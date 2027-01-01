@@ -49,6 +49,7 @@ func TestHostedWFPSandbox(t *testing.T) {
 	}
 	assertHostedNamespaceEmpty(t)
 	browserProbe := hostedBrowserFixture(t, target)
+	checkHostedBrowserDiscovery(t, browserProbe)
 	// No parallel tests. Even on failure, only our random provider can
 	// be removed. A terminated job discards the entire runner.
 	oldProvider, oldSubLayer := providerKeyWin, subLayerKeyWin
@@ -156,6 +157,59 @@ func hostedBrowserFixture(t *testing.T, source string) string {
 		t.Fatal(err)
 	}
 	return exe
+}
+
+// The production discovery must accept a folder that an administrator created
+// in the real Program Files with its inherited ACL. Without the template the
+// executable is found, so that it gets blocked, but reported as incomplete.
+func checkHostedBrowserDiscovery(t *testing.T, exe string) {
+	t.Helper()
+	dir := filepath.Dir(exe)
+	find := func() ([]string, error) {
+		return browser.Discover(filepath.Dir(dir), paths.IsTrustedProgramDir, paths.IsTrustedFile)
+	}
+	if got, err := find(); err == nil || len(got) != 1 || !strings.EqualFold(got[0], exe) {
+		t.Fatalf("browser folder without a template: %q, %v", got, err)
+	}
+	template, err := os.ReadFile(filepath.Join("..", "browser", "policies.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dist := filepath.Join(dir, "distribution")
+	policy := filepath.Join(dist, "policies.json")
+	if err := os.Mkdir(dist, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Removed before the fixture's own cleanup expects an empty folder.
+	defer func() {
+		if err := errors.Join(os.Remove(policy), os.Remove(dist)); err != nil {
+			t.Errorf("remove browser template: %v", err)
+		}
+	}()
+	if err := os.WriteFile(policy, template, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := find(); err != nil || len(got) != 1 || !strings.EqualFold(got[0], exe) {
+		t.Fatalf("complete browser folder rejected: %q, %v", got, err)
+	}
+	// Discover adds the runner's own profiles and registry policies, which
+	// this test does not control. It must use the same folder rule.
+	got, err := Discover()
+	found := false
+	for _, p := range got {
+		found = found || strings.EqualFold(p, exe)
+	}
+	if !found {
+		t.Fatalf("production discovery misses the dedicated browser: %v", err)
+	}
+	watched := false
+	targets, _ := WatchTargets()
+	for _, target := range targets {
+		watched = watched || strings.EqualFold(target.Path, dir)
+	}
+	if !watched {
+		t.Fatal("the dedicated browser folder is not watched")
+	}
 }
 
 // Use the loopback LUID to exercise the same interface-scoped permit path

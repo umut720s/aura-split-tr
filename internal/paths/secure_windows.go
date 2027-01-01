@@ -265,12 +265,12 @@ func isTrustedSID(sid *windows.SID) bool {
 // untrustworthiness; a non-nil error means the object could not be
 // inspected.
 func objectTrusted(h windows.Handle, trusted func(*windows.SID) bool) (bool, error) {
-	return objectTrustedMask(h, trusted, writeMask)
+	return objectTrustedMask(h, trusted, writeMask, false)
 }
 
 // objectTrustedMask is objectTrusted with the set of rights that an
-// untrusted principal must not hold.
-func objectTrustedMask(h windows.Handle, trusted func(*windows.SID) bool, mask uint32) (bool, error) {
+// untrusted principal must not hold. programDir: see daclTrustedMask.
+func objectTrustedMask(h windows.Handle, trusted func(*windows.SID) bool, mask uint32, programDir bool) (bool, error) {
 	sd, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT,
 		windows.OWNER_SECURITY_INFORMATION|windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
@@ -291,7 +291,7 @@ func objectTrustedMask(h windows.Handle, trusted func(*windows.SID) bool, mask u
 	if err != nil {
 		return false, fmt.Errorf("read DACL: %w", err)
 	}
-	return daclTrustedMask(dacl, trusted, mask)
+	return daclTrustedMask(dacl, trusted, mask, programDir)
 }
 
 // daclTrusted reports whether no ACE grants a modifying right to an
@@ -299,10 +299,14 @@ func objectTrustedMask(h windows.Handle, trusted func(*windows.SID) bool, mask u
 // every new child. Object and callback ACEs never appear on our objects and
 // are treated as suspicious.
 func daclTrusted(dacl *windows.ACL, trusted func(*windows.SID) bool) (bool, error) {
-	return daclTrustedMask(dacl, trusted, writeMask)
+	return daclTrustedMask(dacl, trusted, writeMask, false)
 }
 
-func daclTrustedMask(dacl *windows.ACL, trusted func(*windows.SID) bool, mask uint32) (bool, error) {
+// daclTrustedMask: programDir accepts an inherit-only CREATOR OWNER entry,
+// which Windows puts on Program Files and everything created in it. It
+// grants nothing on the folder itself. On a new child it applies to whoever
+// created it, and the other entries limit that to trusted principals.
+func daclTrustedMask(dacl *windows.ACL, trusted func(*windows.SID) bool, mask uint32, programDir bool) (bool, error) {
 	if dacl == nil {
 		return false, nil
 	}
@@ -319,9 +323,13 @@ func daclTrustedMask(dacl *windows.ACL, trusted func(*windows.SID) bool, mask ui
 			return false, nil
 		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-		if uint32(ace.Mask)&mask != 0 && !trusted(sid) {
-			return false, nil
+		if uint32(ace.Mask)&mask == 0 || trusted(sid) {
+			continue
 		}
+		if programDir && ace.Header.AceFlags&windows.INHERIT_ONLY_ACE != 0 && sid.IsWellKnown(windows.WinCreatorOwnerSid) {
+			continue
+		}
+		return false, nil
 	}
 	return true, nil
 }
@@ -590,7 +598,7 @@ func (s *sweeper) inspectMask(child string, mask uint32) (childState, error) {
 	if !st.plain {
 		return st, nil
 	}
-	st.trusted, err = objectTrustedMask(h, s.pol.trusted, mask)
+	st.trusted, err = objectTrustedMask(h, s.pol.trusted, mask, false)
 	return st, err
 }
 
@@ -944,7 +952,14 @@ func openAppendVerified(path string, pol dirPolicy) (*os.File, int64, error) {
 // quarantine directories to an administrator (any user can create entries
 // with those names in %ProgramData%) and by setup to verify the
 // MSI-installed program directory. Nothing is changed.
-func IsTrustedAppDir(path string) (bool, error) {
+func IsTrustedAppDir(path string) (bool, error) { return trustedDir(path, false) }
+
+// IsTrustedProgramDir is IsTrustedAppDir for Program Files and for folders
+// that keep the ACL inherited from it, such as the opt-in browser. Entries
+// inside such a folder are not covered by the result: check each of them.
+func IsTrustedProgramDir(path string) (bool, error) { return trustedDir(path, true) }
+
+func trustedDir(path string, programDir bool) (bool, error) {
 	h, err := openNoFollow(path, windows.READ_CONTROL|windows.FILE_READ_ATTRIBUTES)
 	if err != nil {
 		return false, err
@@ -957,7 +972,7 @@ func IsTrustedAppDir(path string) (bool, error) {
 	if checkDirInfo(path, info) != nil {
 		return false, nil
 	}
-	return objectTrusted(h, isTrustedSID)
+	return objectTrustedMask(h, isTrustedSID, writeMask, programDir)
 }
 
 // IsTrustedFile reports whether path is a regular file (not a directory,

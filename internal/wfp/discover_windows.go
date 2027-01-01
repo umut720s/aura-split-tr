@@ -103,7 +103,7 @@ func Discover() ([]string, error) {
 		return nil, err
 	}
 	found, derr := DiscoverIn(dirs)
-	dedicated, berr := browser.Discover(filepath.Dir(paths.InstallDir()), paths.IsTrustedAppDir, paths.IsTrustedFile)
+	dedicated, berr := browser.Discover(filepath.Dir(paths.InstallDir()), paths.IsTrustedProgramDir, paths.IsTrustedFile)
 	if len(dedicated) > 0 {
 		berr = errors.Join(berr, browser.CheckRegistry())
 	}
@@ -116,8 +116,8 @@ func WatchTargets() ([]WatchTarget, error) {
 	targets := WatchTargetsIn(dirs)
 	parent := filepath.Dir(paths.InstallDir())
 	root := filepath.Join(parent, browser.Directory)
-	if ok, _ := paths.IsTrustedAppDir(parent); ok {
-		if ok, _ := paths.IsTrustedAppDir(root); ok {
+	if ok, _ := paths.IsTrustedProgramDir(parent); ok {
+		if ok, _ := paths.IsTrustedProgramDir(root); ok {
 			targets = append(targets, WatchTarget{Path: root, Subtree: true})
 		}
 	}
