@@ -60,6 +60,11 @@ endpoint changes. `process-events.jsonl` records observed starts/stops: stop is 
 sampling bound, not exact OS exit time; a process present at the end has no invented
 stop. Short-lived sockets/processes may be missed. Denied exe/start-time access,
 PID reuse or ambiguous wildcard UDP ownership cannot yield trusted attribution.
+A closed TCP connection is listed in TIME_WAIT under PID 0. That row is ignored: the
+owner comes from a sample of the same open connection, and without one it stays unknown.
+A captured SYN with a new sequence number starts a new connection, so a reused address
+and port pair never inherits the previous owner. `sockets_time` and `sockets_until` record
+when the TCP rows were read; a connection that began in between is ambiguous in that sample.
 
 Packet reports preserve timestamps, pcapng interface/direction flags and mapped NIC
 identity. Where native direction flags are absent, direction is derived from that

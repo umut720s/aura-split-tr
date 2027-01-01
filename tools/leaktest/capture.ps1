@@ -117,9 +117,12 @@ function Snapshot {
         }
     }
     $script:previous=$current
+    # The queries above take time, and so does this one. Record when it ran.
+    $socketsTime=[DateTime]::UtcNow.ToString('o')
     $sockets=@(Get-NetTCPConnection | ForEach-Object { @{proto=6;pid=$_.OwningProcess;local_ip=$_.LocalAddress;local_port=$_.LocalPort;remote_ip=$_.RemoteAddress;remote_port=$_.RemotePort;state=[string]$_.State} })
+    $socketsUntil=[DateTime]::UtcNow.ToString('o')
     $sockets+=@(Get-NetUDPEndpoint | ForEach-Object { @{proto=17;pid=$_.OwningProcess;local_ip=$_.LocalAddress;local_port=$_.LocalPort} })
-    $snapshot=@{time=$time;active_physical=@($physical | ForEach-Object {[int]$_.ifIndex});adapters=@(Get-NetAdapter | Select-Object ifIndex,Name,InterfaceGuid,Status,MacAddress);routes=@(Get-NetRoute | Select-Object InterfaceIndex,DestinationPrefix,NextHop,RouteMetric);peer=(Peer);processes=$processes;sockets=$sockets}
+    $snapshot=@{time=$time;sockets_time=$socketsTime;sockets_until=$socketsUntil;active_physical=@($physical | ForEach-Object {[int]$_.ifIndex});adapters=@(Get-NetAdapter | Select-Object ifIndex,Name,InterfaceGuid,Status,MacAddress);routes=@(Get-NetRoute | Select-Object InterfaceIndex,DestinationPrefix,NextHop,RouteMetric);peer=(Peer);processes=$processes;sockets=$sockets}
     $snapshot | ConvertTo-Json -Depth 10 -Compress | Add-Content -LiteralPath (Join-Path $run 'snapshots.jsonl') -Encoding UTF8
     Save-Json $meta (Join-Path $run 'run.json')
 }

@@ -566,24 +566,63 @@ def analyze_run(manifest_path, review=None):
     if any(not p for _, p in peers):
         issues.add('missing_runtime_peer')
 
+    # A TCP connection begins with a SYN. Its sequence number tells a new connection on the same
+    # addresses and ports from a retransmission, also when no sample ever saw the new one.
+    handshakes = {}
+    for iface in interfaces:
+        for filename in iface.get('pcapng', []):
+            try:
+                for packet in packets(root / filename, detailed=True):
+                    net = network(packet['frame']) if packet['link'] == 1 and packet['timestamp'] is not None else None
+                    if not net or net[3] != 6 or net[5] or len(net[4]) < 20 or net[4][13] & 0x12 != 0x02:
+                        continue
+                    _, src, dst, _, data, _ = net
+                    sport, dport = struct.unpack('!HH', data[:4])
+                    handshakes.setdefault(frozenset([(src, sport), (dst, dport)]), []).append(
+                        (packet['timestamp'], src, sport, data[4:8]))
+            except (OSError, ValueError, struct.error):
+                pass  # The evaluation below reads the same file and reports it.
+    for started in handshakes.values():
+        started.sort()
+
+    def connection(ends, time):
+        """The handshake in force on these two ends at that time; None if it predates the capture."""
+        current = None
+        for at, *identity in handshakes.get(ends, ()):
+            if at > time:
+                break
+            current = identity
+        return current
+
     def owner(time, proto, src, sport, dst, dport):
         # Use both neighbouring samples, bounded in time. PID reuse is distinguished by start time.
         candidates = {}
+        ends = frozenset([(src, sport), (dst, dport)])
         for snap in snapshots:
             if abs(epoch(snap['time']) - time) > meta.get('max_snapshot_gap', 5):
                 continue
             procs = {int(p['pid']): p for p in snap['processes']}
+            # A row describes the connection that existed while the sockets were read. If a new one
+            # began during that query, the row can belong to either and explains neither.
+            read = epoch(snap.get('sockets_time') or snap['time'])
+            until = epoch(snap['sockets_until']) if snap.get('sockets_until') else read
+            same = proto != 6 or connection(ends, read) == connection(ends, until) == connection(ends, time)
             for sock in snap['sockets']:
                 if sock['proto'] != proto or int(sock['local_port']) != sport or sock['local_ip'] not in (src, '0.0.0.0', '::'):
                     continue
                 if proto == 6 and (sock['remote_ip'], int(sock['remote_port'])) != (dst, dport):
+                    continue
+                # Windows lists a closed connection in TIME_WAIT under PID 0. It names
+                # no owner, but hides none either: if the packet belongs to another
+                # connection than an open row, the handshakes tell them apart.
+                if proto == 6 and int(sock['pid']) == 0 and sock.get('state') == 'TimeWait':
                     continue
                 p = procs.get(int(sock['pid']))
                 # A second matching socket with hidden ownership must not
                 # disappear from consideration just because one owner is known.
                 if not p or not p.get('exe') or not p.get('started'):
                     return None
-                if epoch(p['started']) <= time:
+                if same and epoch(p['started']) <= time:
                     candidates[(p['pid'], p['started'], p['exe'].casefold())] = p
         return next(iter(candidates.values())) if len(candidates) == 1 else None
 

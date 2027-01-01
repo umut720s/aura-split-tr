@@ -307,7 +307,10 @@ class EvidenceTests(unittest.TestCase):
         for name, records in [('snapshots', self.snapshots), ('controls', self.controls)]:
             (self.root / (name + '.jsonl')).write_text('\n'.join(json.dumps(r) for r in records))
         for kind, frames in self.frames.items():
-            (self.root / (kind + '.pcapng')).write_bytes(pcapng(frames, timestamp=1000000000))
+            # A frame is at second 1000 unless it is given as (second, frame).
+            raw = pcapng([f for f in frames if not isinstance(f, tuple)], timestamp=1000000000)
+            raw += b''.join(pcapng([f[1]], timestamp=round(f[0] * 1e6)) for f in frames if isinstance(f, tuple))
+            (self.root / (kind + '.pcapng')).write_bytes(raw)
         return a.analyze_run(self.manifest, self.review)
 
     def assert_inconclusive(self, issue):
@@ -545,6 +548,106 @@ class EvidenceTests(unittest.TestCase):
     def test_unreadable_wildcard_socket_never_resolves_to_known_owner(self):
         self.snapshots[0]['sockets'].append(dict(proto=17, pid=404, local_ip='0.0.0.0', local_port=50000))
         self.assert_inconclusive('unattributed_physical_flow')
+
+    def closing_tcp(self, exe, closed):
+        """One TCP packet whose connection is open in the first sample; `closed` is its second row."""
+        self.snapshots[0]['processes'] = self.snapshots[0]['processes'] + [dict(pid=500, exe=exe, started=800)]
+        for snapshot in self.snapshots:
+            snapshot['processes'] = snapshot['processes'] + [dict(pid=0, exe=None, started=None)]
+        row = dict(proto=6, local_ip=LOCAL, local_port=51000, remote_ip=REMOTE, remote_port=443)
+        self.snapshots[0]['sockets'].append(dict(row, pid=500, state='Established'))
+        self.snapshots[1]['sockets'].append(dict(row, **closed))
+        self.frames['physical'].append(eth(tcp(b'x', sport=51000), proto=6))
+
+    def test_closed_connection_keeps_its_owner(self):
+        # Windows lists a closed connection in TIME_WAIT under PID 0.
+        self.closing_tcp(r'C:\Test\browser.exe', dict(pid=0, state='TimeWait'))
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_closed_discord_connection_is_still_a_leak(self):
+        self.closing_tcp(r'C:\Users\u\AppData\Local\Discord\app-1.0.1\Discord.exe', dict(pid=0, state='TimeWait'))
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'FAIL', result)
+        self.assertIn(2, result['leaks'])
+
+    def test_only_time_wait_is_exempt_from_hidden_ownership(self):
+        for closed in (dict(pid=0, state='Established'), dict(pid=404, state='TimeWait')):
+            with self.subTest(closed):
+                self.setUp()
+                self.closing_tcp(r'C:\Test\browser.exe', closed)
+                self.review['flow_labels'] = {'2': 'unrelated'}
+                self.assert_inconclusive('unattributed_physical_flow')
+
+    def test_time_wait_alone_names_no_owner(self):
+        self.closing_tcp(r'C:\Test\browser.exe', dict(pid=0, state='TimeWait'))
+        del self.snapshots[0]['sockets'][-1]
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        self.assert_inconclusive('unattributed_physical_flow')
+
+    def connection(self, *rows):
+        """A browser's TCP connection: `rows` are its socket rows in the two samples (None: absent)."""
+        self.snapshots[0]['processes'] = self.snapshots[0]['processes'] + [dict(pid=500, exe=r'C:\Test\browser.exe', started=800)]
+        self.snapshots[1]['processes'] = list(self.snapshots[0]['processes'])
+        for snapshot, row in zip(self.snapshots, rows):
+            if row:
+                snapshot['sockets'].append(dict(row, proto=6, local_ip=LOCAL, local_port=51000, remote_ip=REMOTE, remote_port=443))
+
+    def packets_at(self, *packets):
+        """(second, TCP sequence number or None for data) of packets on that connection, all labelled unrelated."""
+        for at, syn in packets:
+            segment = tcp(b'x', sport=51000) if syn is None else tcp(b'', sport=51000, seq=syn, flags=2)
+            self.frames['physical'].append((at, eth(segment, proto=6)))
+        self.review['flow_labels'] = {str(2 + i): 'unrelated' for i in range(len(packets))}
+
+    OPEN = dict(pid=500, state='Established')
+    CLOSED = dict(pid=0, state='TimeWait')
+
+    def test_reused_port_is_not_attributed_to_the_previous_owner(self):
+        # Another process opens and closes a connection on the same addresses and ports between two
+        # samples. After a reset not even a TIME_WAIT row remains.
+        for last in (self.CLOSED, None):
+            with self.subTest(last):
+                self.setUp()
+                self.connection(self.OPEN, last)
+                self.packets_at((999.5, None), (1000.2, 999), (1000.4, None))
+                result = self.assert_inconclusive('unattributed_physical_flow')
+                owners = [f['process'] and f['process']['exe'] for f in result['flows'][2:5]]
+                self.assertEqual(owners, [r'C:\Test\browser.exe', None, None])
+
+    def test_new_connection_in_another_segment_is_seen(self):
+        self.connection(self.OPEN, self.CLOSED)
+        self.packets_at((1000.4, None))
+        self.meta['interfaces'][0]['pcapng'].append('physical-2.pcapng')
+        self.frames['physical-2'] = [(1000.2, eth(tcp(b'', sport=51000, seq=999, flags=2), proto=6))]
+        self.review['flow_labels']['3'] = 'unrelated'
+        result = self.assert_inconclusive('unattributed_physical_flow')
+        self.assertIsNone(result['flows'][2]['process'])
+
+    def test_own_handshake_and_its_retransmission_keep_the_owner(self):
+        self.connection(None, self.OPEN)
+        self.packets_at((999.8, 7), (1000.1, 7), (1000.3, None))
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_sockets_are_dated_by_their_own_query(self):
+        # The sample starts before the connection, its socket query runs after the handshake.
+        self.connection(self.OPEN, self.CLOSED)
+        self.packets_at((999.6, 7), (1000.3, None))
+        self.assert_inconclusive('unattributed_physical_flow')
+        self.snapshots[0]['sockets_time'] = 999.9
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_connection_that_starts_during_the_socket_query_is_ambiguous(self):
+        # The query runs for a second. The browser takes over the addresses and ports in that time,
+        # so its row must not explain the packet that an unseen process sent just before.
+        self.connection(self.OPEN, self.CLOSED)
+        self.snapshots[0].update(sockets_time=999.5, sockets_until=1000.3)
+        self.packets_at((999.7, None), (1000, 999))
+        result = self.assert_inconclusive('unattributed_physical_flow')
+        self.assertIsNone(result['flows'][2]['process'])
 
     def test_peer_endpoint_change(self):
         self.snapshots[0]['peer']['ip'] = '203.0.113.99'
