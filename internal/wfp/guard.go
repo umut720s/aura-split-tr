@@ -330,8 +330,8 @@ func intersectPaths(a, b []string) []string {
 }
 
 // syncPermitLocked makes the permits cover set. The new session is opened
-// before any old one is closed, and an old session is closed only when
-// the remaining sessions permit every path of it that is still in set: a
+// before any old one is closed. An old session is closed when it permits a
+// path outside set, or when the remaining sessions permit every path of it: a
 // partial replacement (an executable's app ID failed transiently) extends
 // coverage without retiring the old session, so a running Discord never
 // loses a working permit. At most MaxPermitSessions stay open; a new
@@ -352,11 +352,18 @@ func (g *Guard) syncPermitLocked(set []string) {
 		return
 	}
 	set = canonicalPaths(set)
-	// Close excess permissions before opening a replacement, even if the
-	// replacement fails. Persistent blocks remain in force.
+	// Excess permissions end in this pass, also if the replacement fails.
+	// A path outside the manifest must go first. Everything else (a deleted
+	// version, a browser that lost its trust) goes right after the
+	// replacement is open: closing first would cut a running Discord, and
+	// until then the permit is still bound to the tunnel interface.
+	excess := false
 	for _, p := range g.permits {
-		if !containsAll(set, p.Paths()) {
-			g.permitDirty = true
+		if containsAll(set, p.Paths()) {
+			continue
+		}
+		excess, g.permitDirty = true, true
+		if !equalPaths(p.Paths(), canonicalPaths(p.Paths())) {
 			if err := g.closePermitsLocked(); err != nil {
 				g.lastErr = "permit closure pending: " + err.Error()
 				return
@@ -372,6 +379,9 @@ func (g *Guard) syncPermitLocked(set []string) {
 		// Fail closed: the blocks stay; a new executable stays blocked
 		// until the retry succeeds.
 		g.permitDirty = true
+		if excess {
+			_ = g.closePermitsLocked()
+		}
 		if err == nil {
 			err = errors.New("no permit returned")
 		}
@@ -390,7 +400,7 @@ func (g *Guard) syncPermitLocked(set []string) {
 				others = append(others, q.Paths()...)
 			}
 		}
-		if containsAll(others, intersectPaths(keep[i].Paths(), set)) {
+		if !containsAll(set, keep[i].Paths()) || containsAll(others, intersectPaths(keep[i].Paths(), set)) {
 			if closeErr := keep[i].Close(); closeErr != nil {
 				g.permitClosePending = true
 				g.lastErr = "permit closure pending: " + closeErr.Error()

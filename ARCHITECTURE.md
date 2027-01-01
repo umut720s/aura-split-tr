@@ -253,7 +253,10 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   kapatmaz, ikisi birlikte kalır. En fazla `MaxPermitSessions` = 2 oturum; hiçbir eskiyi
   emekliye ayıramayan yeni bir oturum bu sınırı aşacaksa yeni oturum kapatılır (yeni
   programlar engelli kalır). Tek ve tam bir oturum dışındaki her durum "izin eksik"tir ve
-  yeniden denenir. İzin açılamazsa eski izin kalır, durum
+  yeniden denenir. Kümeden çıkan bir yolu (silinen eski sürüm, güveni düşen tarayıcı) kapsayan
+  oturum, yenisi açıldıktan hemen sonra kapatılır; çalışan Discord arada kopmaz. Yenisi
+  açılamazsa o oturum yine kapatılır. Manifest dışı bir yol varsa önce eski oturum kapatılır.
+  Küme daralmamışsa ve izin açılamazsa eski izin kalır, durum
   "izin eksik" olur ve yol değişmese de yeniden denenir; `status` izni yalnızca kapsadığı
   programlar için "açık" gösterir (`PermitApps`/`PermitComplete`).
 - Eşzamanlılık: süreç içinde her yazma işlemi (`Apply`, `PermitOnTunnel`, `RemoveAll`)

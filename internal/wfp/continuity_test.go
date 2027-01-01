@@ -168,9 +168,9 @@ func TestDeletedVersionDuringPartialScan(t *testing.T) {
 		if err := l.g.Reconcile(); !errors.Is(err, ErrIncomplete) {
 			t.Fatal(err)
 		}
-		if l.permits(current) != 4 || l.permits(old) != 0 || appFilters(l.b, old) != 8 {
-			t.Fatalf("pass %d: current %d/4, deleted %d/0 permits, %d/8 retained blocks",
-				pass, l.permits(current), l.permits(old), appFilters(l.b, old))
+		if l.permits(current) != 4 || l.permits(old) != 0 || appFilters(l.b, old) != 8 || l.interrupted() {
+			t.Fatalf("pass %d: current %d/4, deleted %d/0 permits, %d/8 retained blocks, interrupted %v",
+				pass, l.permits(current), l.permits(old), appFilters(l.b, old), l.interrupted())
 		}
 	}
 	res := mustApply(t, l.fw, []string{current}, AddOnly)
@@ -562,5 +562,136 @@ func TestInterruptedSeesEveryGap(t *testing.T) {
 		if got := l.interrupted(); got != tc.want {
 			t.Errorf("%q: interrupted = %v", tc.log, got)
 		}
+	}
+}
+
+// failPermit refuses new permit sessions while fail is set.
+type failPermit struct {
+	*Firewall
+	fail bool
+}
+
+func (p *failPermit) PermitOnTunnel(luid uint64, paths []string) (Permit, error) {
+	if p.fail {
+		return nil, errors.New("no session available")
+	}
+	return p.Firewall.PermitOnTunnel(luid, paths)
+}
+
+// Discord deletes its old version after every update. The permit without
+// that file opens before the old one closes, so a call is not cut.
+func TestDeletedVersionReplacesPermitWithoutGap(t *testing.T) {
+	old, current := profilePath("u", 1), profilePath("u", 2)
+	l := newLiveGuard(old, current)
+	if err := l.g.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	l.up(t)
+	l.found = []string{current}
+	l.remove(old)
+	if err := l.g.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if st := l.g.Status(); l.permits(current) != 4 || l.permits(old) != 0 || l.interrupted() || !st.Ready || st.PermitSessions != 1 {
+		t.Fatalf("current %d/4, deleted %d/0 permits, interrupted %v, ready %v, %d sessions",
+			l.permits(current), l.permits(old), l.interrupted(), st.Ready, st.PermitSessions)
+	}
+}
+
+// The same while another file cannot be read. That one cannot be permitted
+// again and waits; the readable ones stay connected.
+func TestDeletedVersionWhileAnotherFileIsUnreadable(t *testing.T) {
+	old, current, updater := profilePath("u", 1), profilePath("u", 2), `C:\Users\u\AppData\Local\Discord\Update.exe`
+	l := newLiveGuard(old, current, updater)
+	if err := l.g.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	l.up(t)
+	l.found = []string{current, updater}
+	l.remove(old)
+	l.b.appIDErr[updater] = true
+	for pass := 1; pass <= 3; pass++ {
+		if err := l.g.Reconcile(); !errors.Is(err, ErrIncomplete) {
+			t.Fatal(err)
+		}
+		if l.permits(current) != 4 || l.permits(old) != 0 || l.interrupted() {
+			t.Fatalf("pass %d: current %d/4, deleted %d/0 permits, interrupted %v", pass, l.permits(current), l.permits(old), l.interrupted())
+		}
+	}
+	delete(l.b.appIDErr, updater)
+	if err := l.g.Reconcile(); err != nil || l.permits(updater) != 4 || l.interrupted() || !l.g.Status().Ready {
+		t.Fatalf("did not recover: %v, updater %d/4, interrupted %v", err, l.permits(updater), l.interrupted())
+	}
+}
+
+// A Firefox that loses its trust loses its permit in the same pass, without
+// a gap for Discord.
+func TestBrowserLosesPermitWithoutInterruptingDiscord(t *testing.T) {
+	desktop := profilePath("u", 1)
+	for _, tc := range []struct {
+		name string
+		fail func(*liveGuard)
+	}{
+		{"policy invalid", func(l *liveGuard) { l.derr = &DiscoveryError{Browser: errors.New("policy invalid")} }},
+		{"deleted", func(l *liveGuard) { l.found = l.found[:1]; l.remove(testFirefox) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLiveGuard(desktop, testFirefox)
+			if err := l.g.Reconcile(); err != nil {
+				t.Fatal(err)
+			}
+			l.up(t)
+			tc.fail(l)
+			_ = l.g.Reconcile()
+			if l.permits(desktop) != 4 || l.permits(testFirefox) != 0 || l.interrupted() {
+				t.Fatalf("Discord %d/4, browser %d/0 permits, interrupted %v", l.permits(desktop), l.permits(testFirefox), l.interrupted())
+			}
+		})
+	}
+}
+
+// If the replacement cannot be opened, the old session still ends: what it
+// permits beyond the verified set must not stay.
+func TestExcessPermitEndsWithoutReplacement(t *testing.T) {
+	old, current := profilePath("u", 1), profilePath("u", 2)
+	l := newLiveGuard(old, current)
+	policy := &failPermit{Firewall: l.fw}
+	l.g.policy = policy
+	if err := l.g.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	l.up(t)
+	l.found = []string{current}
+	l.remove(old)
+	policy.fail = true
+	_ = l.g.Reconcile()
+	if l.permits(old) != 0 || l.g.Status().Permit || l.g.Status().Ready {
+		t.Fatalf("deleted file still has %d permits, %+v", l.permits(old), l.g.Status())
+	}
+	policy.fail = false
+	if err := l.g.Reconcile(); err != nil || l.permits(current) != 4 || l.permits(old) != 0 {
+		t.Fatalf("did not recover: %v, current %d/4, deleted %d/0", err, l.permits(current), l.permits(old))
+	}
+}
+
+// The browser lost its trust, no new session can be opened and the policy
+// cannot be written either, so the pass ends before the final readback. The
+// browser's permit must be gone all the same.
+func TestBrowserPermitEndsWhenNothingElseWorks(t *testing.T) {
+	p, desktop := &fakePolicy{}, profilePath("u", 1)
+	var derr error
+	g := NewGuard(p, func() ([]string, error) { return []string{desktop, testFirefox}, derr }, nil, nil)
+	if err := g.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := g.TunnelUp(testTunnelLUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	derr = &DiscoveryError{Browser: errors.New("policy invalid")}
+	p.permitErr, p.applyErr = errors.New("no session available"), errors.New("apply failed")
+	if err := g.Reconcile(); err == nil || len(g.permitPathsLocked()) != 0 {
+		t.Fatalf("still permitted: %q, %v", g.permitPathsLocked(), err)
 	}
 }
