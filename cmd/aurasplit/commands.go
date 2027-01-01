@@ -537,8 +537,8 @@ func cmdService() int {
 // read from or written to a directory that only SYSTEM and Administrators
 // control.
 //
-// A close timeout inside the engine is terminal for the process (see
-// engine.ErrCloseTimeout): serviceRun returns service.ErrFatal, the
+// A tunnel or permit that cannot be closed is terminal for the process (see
+// engine.NeedsProcessRestart): serviceRun returns service.ErrFatal, the
 // supervisor stops retrying and the service stops with a non-zero exit
 // code, which triggers the configured SCM restart.
 //
@@ -595,13 +595,19 @@ func serviceRun(ctx context.Context) error {
 		OnConnectivity: sw.setConnectivity,
 		OnEgress:       sw.setEgress,
 	})
-	if errors.Is(err, engine.ErrCloseTimeout) && ctx.Err() == nil {
-		// A sing-box instance did not close: it may still own the TUN,
-		// routes and filters. No new instance is started in this process;
-		// the service exits with a failure code so the SCM recovery action
-		// restarts it in a fresh process. The persistent WFP blocks stay
-		// in place meanwhile (fail-closed).
-		sw.logf("ERROR", "tunnel instance did not close; exiting the service process for a clean restart: "+err.Error())
+	if ctx.Err() == nil && engine.NeedsProcessRestart(err) {
+		sw.logf("ERROR", "tunnel or permit did not close; exiting the service process for a clean restart: "+err.Error())
+	}
+	return supervisorError(ctx, err)
+}
+
+// supervisorError marks the errors after which a sing-box instance or a WFP
+// permit session may survive in this process. No new instance is started
+// next to it: the service exits with a failure code, so the SCM recovery
+// action restarts it in a fresh process. The persistent WFP blocks stay in
+// place meanwhile (fail-closed). A requested stop is never a failure.
+func supervisorError(ctx context.Context, err error) error {
+	if ctx.Err() == nil && engine.NeedsProcessRestart(err) {
 		return fmt.Errorf("%w: %w", service.ErrFatal, err)
 	}
 	return err

@@ -187,6 +187,18 @@ var closeTimeout = 10 * time.Second
 // persistent WFP blocks keep Discord fail-closed in between.
 var ErrCloseTimeout = errors.New("sing-box instance did not close in time")
 
+// ErrPermitClose is returned (wrapped) by Run when the Discord permit of a
+// replaced tunnel could not be closed. Its dynamic WFP session can survive
+// as long as this process, and the next Run gets a guard that does not know
+// it and rejects it as foreign. Only the end of the process removes it.
+var ErrPermitClose = errors.New("close Discord tunnel permit before rebuild")
+
+// NeedsProcessRestart reports whether Run ended with an error after which
+// this process must not start another tunnel.
+func NeedsProcessRestart(err error) bool {
+	return errors.Is(err, ErrCloseTimeout) || errors.Is(err, ErrPermitClose)
+}
+
 // closeBounded closes r but gives up waiting after closeTimeout. A close
 // that hangs keeps running in the background; only the process exit ends
 // it (and removes the TUN and sing-tun's dynamic WFP session).
@@ -744,8 +756,8 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 			}
 			if permitErr != nil {
 				// Do not reuse a tunnel identity while a stale permit may
-				// survive. The guard retains failed sessions for cleanup.
-				err := fmt.Errorf("close Discord tunnel permit before rebuild: %w", permitErr)
+				// survive; see ErrPermitClose.
+				err := fmt.Errorf("%w: %w", ErrPermitClose, permitErr)
 				if cerr := closeBounded(next); cerr != nil {
 					err = errors.Join(err, cerr)
 				}

@@ -230,6 +230,11 @@ func TestRunNoHandoverOnPermitCloseFailure(t *testing.T) {
 	if !errors.Is(err, closeFailure) || !strings.Contains(sl.String(), string(StateError)) {
 		t.Fatalf("unexpected shutdown: err=%v, states=%s", err, sl.String())
 	}
+	// A retry in this process would use a new guard that does not know the
+	// surviving permit session; only the end of the process removes it.
+	if !NeedsProcessRestart(err) {
+		t.Fatalf("a surviving permit must end the process: %v", err)
+	}
 	got := joined(events.get())
 	if !strings.HasSuffix(got, "prepare tunnel#2|permit close failed|close tunnel#1|close tunnel#2") || strings.Contains(got, "start tunnel#2") {
 		t.Fatalf("unsafe handover: %s", got)
@@ -501,5 +506,20 @@ func TestRebuildWait(t *testing.T) {
 	}
 	if d := rebuildWait(now.Add(-3*time.Minute), now, 2*time.Minute); d != 0 {
 		t.Fatalf("wait %s", d)
+	}
+}
+
+func TestNeedsProcessRestart(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("tunnel: no route"), false},
+		{fmt.Errorf("stop: %w", ErrCloseTimeout), true},
+	} {
+		if got := NeedsProcessRestart(tc.err); got != tc.want {
+			t.Errorf("NeedsProcessRestart(%v) = %v", tc.err, got)
+		}
 	}
 }

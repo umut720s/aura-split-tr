@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -220,6 +221,30 @@ func TestStoppedScopeIsNotUniversal(t *testing.T) {
 		got := stoppedPolicyMessage(tc.installed, tc.n, tc.err)
 		if !strings.Contains(got, tc.want) || strings.Contains(got, "hiçbir yere") {
 			t.Fatal(got)
+		}
+	}
+}
+
+// What may survive inside the process (a hanging tunnel, an open permit
+// session) ends it; the supervisor retries everything else in place.
+func TestSupervisorErrorEndsProcess(t *testing.T) {
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		err   error
+		fatal bool
+	}{
+		{"hanging tunnel", context.Background(), fmt.Errorf("stop: %w", engine.ErrCloseTimeout), true},
+		{"surviving permit", context.Background(), fmt.Errorf("%w: denied", engine.ErrPermitClose), true},
+		{"ordinary failure", context.Background(), errors.New("no route"), false},
+		{"clean end", context.Background(), nil, false},
+		{"requested stop", stopped, fmt.Errorf("%w: denied", engine.ErrPermitClose), false},
+	} {
+		got := supervisorError(tc.ctx, tc.err)
+		if errors.Is(got, service.ErrFatal) != tc.fatal || !errors.Is(got, tc.err) {
+			t.Errorf("%s: %v", tc.name, got)
 		}
 	}
 }
