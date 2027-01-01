@@ -91,9 +91,12 @@ type Guard struct {
 	logf             func(level, msg string)
 	onChange         func(Status)
 
-	mu         sync.Mutex
-	applied    bool
-	complete   bool
+	mu       sync.Mutex
+	applied  bool
+	complete bool
+	// admitted: nothing in the last pass speaks against Discord's tunnel.
+	// Unlike complete it ignores problems of the opt-in browser.
+	admitted   bool
 	incomplete string
 	unresolved int
 	overBudget int
@@ -146,7 +149,13 @@ func (g *Guard) permitPathsLocked() []string {
 }
 
 func (g *Guard) permitCompleteLocked() bool {
-	return g.tunnel && g.luid != 0 && len(g.permits) == 1 && !g.permitDirty && !g.permitClosePending && containsAll(g.permits[0].Paths(), canonicalPaths(g.covered)) && containsAll(g.permits[0].Paths(), canonicalPaths(g.inventory))
+	return g.permitSettledLocked() && containsAll(g.permits[0].Paths(), canonicalPaths(g.inventory))
+}
+
+// permitSettledLocked: one session permits every covered executable. The
+// inventory can be larger (an untrusted browser, an unreadable file).
+func (g *Guard) permitSettledLocked() bool {
+	return g.tunnel && g.luid != 0 && len(g.permits) == 1 && !g.permitDirty && !g.permitClosePending && containsAll(g.permits[0].Paths(), canonicalPaths(g.covered))
 }
 
 // canonicalPaths bounds permits by the engine's manifest classification.
@@ -178,6 +187,34 @@ func trustedBrowserSubset(paths, discovered []string, complete bool) []string {
 		}
 	}
 	return out
+}
+
+func withoutBrowser(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if manifest.Class(p) != manifest.BrowserClass {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// driftOnly drops a readback error that is no reason to close a permit. The
+// type is compared directly: an error joined with a second one is drift.
+func driftOnly(err error) error {
+	if _, ok := err.(*UnreadableError); ok {
+		return nil
+	}
+	return err
+}
+
+// discordError drops a readback error that only says that executables of
+// the opt-in browser could not be identified.
+func discordError(err error) error {
+	if unreadable, ok := err.(*UnreadableError); ok && len(withoutBrowser(unreadable.Paths)) == 0 {
+		return nil
+	}
+	return err
 }
 
 func (g *Guard) retireOldFlowsLocked() {
@@ -398,7 +435,7 @@ func (g *Guard) Reconcile() error {
 		g.oldFlowsComplete = false
 	}
 	g.inventory = want
-	g.complete = false
+	g.complete, g.admitted = false, false
 	mode := Authoritative
 	if derr != nil {
 		mode = AddOnly
@@ -410,7 +447,7 @@ func (g *Guard) Reconcile() error {
 		active := g.permitPathsLocked()
 		keep := trustedBrowserSubset(active, want, derr == nil)
 		if len(keep) != len(active) {
-			if err := VerifyPolicy(g.policy, keep); err != nil {
+			if err := driftOnly(VerifyPolicy(g.policy, keep)); err != nil {
 				g.revokeUnverifiedLocked()
 			} else {
 				g.syncPermitLocked(keep)
@@ -435,35 +472,54 @@ func (g *Guard) Reconcile() error {
 	g.overBudget = len(res.OverBudget)
 	g.lastErr = ""
 	var reasons []string
-	if derr != nil {
-		reasons = append(reasons, "discovery: "+derr.Error())
+	admitted := true
+	// Every reason withholds readiness. Those that concern Discord also
+	// refuse a new tunnel; the opt-in browser alone does not.
+	note := func(discord bool, reason string) {
+		reasons = append(reasons, reason)
+		admitted = admitted && !discord
+	}
+	desktopErr, browserErr := derr, error(nil)
+	var split *DiscoveryError
+	if errors.As(derr, &split) {
+		desktopErr, browserErr = split.Desktop, split.Browser
+	}
+	if desktopErr != nil {
+		note(true, "discovery: "+desktopErr.Error())
+	}
+	if browserErr != nil {
+		note(false, "discovery: "+browserErr.Error())
 	}
 	if inc != nil && len(inc.Unresolved) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d executable(s) unresolved", len(inc.Unresolved)))
+		note(len(withoutBrowser(inc.Unresolved)) > 0, fmt.Sprintf("%d executable(s) unresolved", len(inc.Unresolved)))
 	}
 	if inc != nil && len(inc.OverBudget) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
+		note(len(withoutBrowser(inc.OverBudget)) > 0, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
 			len(inc.OverBudget), MaxPolicyApps, MaxPolicyAppsPerProfile))
 	}
-	readErr := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), g.covered...)))
-	if readErr != nil {
-		reasons = append(reasons, "Kalıcı politikanın dört ALE katmanı okunamadı: "+readErr.Error())
+	all := normalizePaths(append(append([]string(nil), want...), g.covered...))
+	permitErr := VerifyPolicy(g.policy, all)
+	if permitErr != nil {
+		note(VerifyPolicy(g.policy, withoutBrowser(all)) != nil, "Kalıcı politikanın dört ALE katmanı okunamadı: "+permitErr.Error())
+		// An executable without coverage has no permit to lose. Only the
+		// rules of the covered ones decide about the running tunnel.
+		permitErr = driftOnly(VerifyPolicy(g.policy, g.covered))
 	}
 	if len(want) == 0 {
-		reasons = append(reasons, "Executable manifesti boş")
+		note(true, "Executable manifesti boş")
 	}
-	if readErr == nil {
+	if permitErr == nil {
 		// Only canonical covered paths receive permits; legacy blocks stay blocked.
 		g.syncPermitLocked(g.covered)
-		readErr = g.verifyPermitLocked()
-		if readErr != nil {
-			reasons = append(reasons, readErr.Error())
+		if err := g.verifyPermitLocked(); err != nil {
+			note(discordError(err) != nil, err.Error())
+			permitErr = driftOnly(err)
 		}
 	}
-	if readErr != nil {
+	if permitErr != nil {
 		g.revokeUnverifiedLocked()
 	}
-	g.complete = len(reasons) == 0
+	g.complete, g.admitted = len(reasons) == 0, admitted
 	if !g.complete {
 		g.retireOldFlowsLocked()
 	}
@@ -479,12 +535,21 @@ func (g *Guard) Reconcile() error {
 }
 
 // A live Firewall can attest the dynamic filters, including the actual
-// interface LUID. A partial or closing set already withholds readiness.
+// interface LUID. A partial or split set already withholds readiness; what
+// it permits is checked all the same. A set whose closure is pending is not:
+// closing is the only remedy, and every pass already retries it.
 func (g *Guard) verifyPermitLocked() error {
-	if f, ok := g.policy.(interface{ VerifyTunnel([]string, uint64) error }); ok && g.permitCompleteLocked() {
+	f, ok := g.policy.(interface {
+		VerifyTunnel([]string, uint64) error
+		VerifyPermits([]string, uint64, int) error
+	})
+	if !ok || !g.tunnel || len(g.permits) == 0 || g.permitClosePending {
+		return nil
+	}
+	if g.permitSettledLocked() {
 		return f.VerifyTunnel(g.covered, g.luid)
 	}
-	return nil
+	return f.VerifyPermits(g.covered, g.luid, len(g.permits))
 }
 
 func (g *Guard) revokeUnverifiedLocked() {
@@ -506,8 +571,9 @@ func (h *permitHandle) Close() error {
 }
 
 // TunnelUp records that the tunnel runs on interface luid and opens the
-// dynamic permit for the blocked set. An incomplete or unapplied policy
-// rejects activation; the engine retries after Reconcile. A permit that
+// dynamic permit for the blocked set. A policy that is unapplied or
+// incomplete for Discord rejects activation (the opt-in browser alone does
+// not); the engine retries after Reconcile. A permit that
 // fails completely is returned as an error (the
 // engine then treats the tunnel start as failed and keeps Discord
 // blocked); a partial permit is kept and retried by Reconcile. Closing
@@ -519,7 +585,7 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.applied || !g.complete {
+	if !g.applied || !g.admitted {
 		g.lastErr = "Kalıcı politika ve dört ALE katmanı readback tamamlanmadı; yeniden deneniyor"
 		g.notifyLocked()
 		return nil, errors.New(g.lastErr)
@@ -530,9 +596,12 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 		g.complete = false
 		g.incomplete = err.Error()
 		g.retireOldFlowsLocked()
-		g.revokeUnverifiedLocked()
-		g.notifyLocked()
-		return nil, err
+		if err := discordError(err); err != nil {
+			g.admitted = false
+			g.revokeUnverifiedLocked()
+			g.notifyLocked()
+			return nil, err
+		}
 	}
 	if err := g.closePermitsLocked(); err != nil {
 		g.lastErr = err.Error()
@@ -559,13 +628,16 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 	}
 	g.tunnel, g.luid = true, luid
 	if err := g.verifyPermitLocked(); err != nil {
-		g.tunnel, g.luid = false, 0
 		g.complete = false
 		g.incomplete = err.Error()
 		g.retireOldFlowsLocked()
-		g.revokeUnverifiedLocked()
-		g.notifyLocked()
-		return nil, err
+		if err := discordError(err); err != nil {
+			g.tunnel, g.luid = false, 0
+			g.admitted = false
+			g.revokeUnverifiedLocked()
+			g.notifyLocked()
+			return nil, err
+		}
 	}
 	g.notifyLocked()
 	return &permitHandle{g: g}, nil

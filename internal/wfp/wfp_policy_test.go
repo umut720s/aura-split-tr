@@ -329,7 +329,7 @@ func TestApplyAddOnlyNeverDeletes(t *testing.T) {
 	b := newFake()
 	a, c := `C:\u\x\Discord\Update.exe`, `C:\u\x\Discord\app-1\Discord.exe`
 	mustApply(t, &Firewall{b: b}, []string{a, c}, Authoritative)
-	fresh := &Firewall{b: b} // e.g. the next service process
+	fresh := &Firewall{b: b, lstat: existsAll} // e.g. the next service process
 	res := mustApply(t, fresh, nil, AddOnly)
 	if n := b.bfe.count(persistentOnly); n != 16 {
 		t.Fatalf("add-only removed filters: %d left", n)
@@ -518,7 +518,7 @@ func TestGuardFreshBaselineFromWFP(t *testing.T) {
 	mustApply(t, &Firewall{b: b}, []string{a, c}, Authoritative)
 	var found []string
 	derr := errors.New("access denied")
-	g := NewGuard(&Firewall{b: b}, func() ([]string, error) { return found, derr }, nil, nil)
+	g := NewGuard(&Firewall{b: b, lstat: existsAll}, func() ([]string, error) { return found, derr }, nil, nil)
 	if err := g.Reconcile(); !errors.Is(err, ErrIncomplete) {
 		t.Fatalf("Reconcile = %v", err)
 	}

@@ -341,3 +341,35 @@ func versionLess(a, b string) bool {
 	}
 	return len(pa) < len(pb)
 }
+
+// DiscoveryError separates the two independent inventories, so that a
+// problem with the opt-in browser cannot refuse Discord's tunnel.
+type DiscoveryError struct {
+	Desktop error
+	Browser error
+}
+
+func (e *DiscoveryError) Error() string { return errors.Join(e.Desktop, e.Browser).Error() }
+
+func (e *DiscoveryError) Unwrap() []error { return []error{e.Desktop, e.Browser} }
+
+func discoveryErr(desktop, browser error) error {
+	if desktop == nil && browser == nil {
+		return nil
+	}
+	return &DiscoveryError{Desktop: desktop, Browser: browser}
+}
+
+// addDedicated appends the executables of the opt-in browser to found.
+func addDedicated(found []string, desktopErr error, dedicated []string, browserErr error) ([]string, error) {
+	for _, path := range dedicated {
+		if manifest.Class(path) != manifest.BrowserClass {
+			return found, discoveryErr(desktopErr, errors.Join(browserErr, errors.New("özel tarayıcı için desteklenmeyen Program Files yolu")))
+		}
+		if len(found) >= MaxPaths {
+			return found, discoveryErr(desktopErr, errors.Join(browserErr, ErrCapReached))
+		}
+		found = append(found, path)
+	}
+	return found, discoveryErr(desktopErr, browserErr)
+}

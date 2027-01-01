@@ -11,7 +11,6 @@ import (
 	"syscall"
 
 	"aurasplit/internal/browser"
-	"aurasplit/internal/manifest"
 	"aurasplit/internal/paths"
 
 	"golang.org/x/sys/windows"
@@ -108,16 +107,7 @@ func Discover() ([]string, error) {
 	if len(dedicated) > 0 {
 		berr = errors.Join(berr, browser.CheckRegistry())
 	}
-	for _, path := range dedicated {
-		if manifest.Class(path) != manifest.BrowserClass {
-			return found, errors.Join(err, derr, berr, errors.New("özel tarayıcı için desteklenmeyen Program Files yolu"))
-		}
-		if len(found) >= MaxPaths {
-			return found, errors.Join(err, derr, berr, ErrCapReached)
-		}
-		found = append(found, path)
-	}
-	return found, errors.Join(err, derr, berr)
+	return addDedicated(found, errors.Join(err, derr), dedicated, berr)
 }
 
 // WatchTargets returns the directories to watch for every user profile.

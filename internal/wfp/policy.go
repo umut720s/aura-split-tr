@@ -629,10 +629,15 @@ func (f *Firewall) Apply(paths []string, mode ApplyMode) (ApplyResult, error) {
 				continue
 			}
 			key := strings.ToLower(rec.Path)
-			if _, checked := missing[key]; !checked && prune && key != "" {
+			if _, checked := missing[key]; !checked && key != "" {
 				missing[key] = !f.exists(rec.Path)
 			}
 			if missing[key] {
+				if !prune {
+					// The blocks stay, but a deleted file is not coverage:
+					// it has no app ID left to verify or to permit.
+					continue
+				}
 				seen := previous[key]
 				if seen.first.IsZero() || now.Sub(seen.last) > 2*DefaultRescanInterval {
 					seen.first = now

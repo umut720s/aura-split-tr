@@ -2,6 +2,7 @@ package wfp
 
 import (
 	"aurasplit/internal/manifest"
+	"bytes"
 	"fmt"
 	"strings"
 )
@@ -92,6 +93,37 @@ func indexPersistent(recs []FilterRecord) (persistentIndex, error) {
 	return idx, nil
 }
 
+// recordedID returns the app ID under which path is blocked, nil if there
+// is no block or if blocks of several identities carry the same path.
+func (idx persistentIndex) recordedID(path string) []byte {
+	var id []byte
+	for key, rec := range idx {
+		if rec.Action != ActionBlock || !strings.EqualFold(rec.Path, path) || key != filterKey("block", rec.Layer, rec.AppID) {
+			continue
+		}
+		if id != nil && !bytes.Equal(id, rec.AppID) {
+			return nil
+		}
+		id = rec.AppID
+	}
+	return id
+}
+
+// UnreadableError means that the committed rules are intact, but that some
+// executables could not be identified independently of them: the file is
+// locked, or was deleted after discovery. It withholds readiness. It is not
+// evidence of drift, so it is no reason to disconnect other executables.
+type UnreadableError struct {
+	Paths []string
+	Err   error
+}
+
+func (e *UnreadableError) Error() string {
+	return fmt.Sprintf("wfp: %d executable(s) could not be identified: %v", len(e.Paths), e.Err)
+}
+
+func (e *UnreadableError) Unwrap() error { return e.Err }
+
 func (idx persistentIndex) verify(a app) error {
 	if manifest.Class(a.path) == manifest.BrowserClass {
 		for _, layer := range Layers {
@@ -109,9 +141,11 @@ func (idx persistentIndex) verify(a app) error {
 }
 
 // Verify checks committed blocks and any allowed loopback permits on all four ALE
-// layers. The expected AppID is resolved independently from each path.
+// layers. The expected AppID is resolved independently from each path; if
+// that fails, the recorded rules are still checked and the result is an
+// *UnreadableError unless they drifted.
 func (f *Firewall) Verify(paths []string) error {
-	return f.verify(paths, 0)
+	return f.verify(paths, 0, 0)
 }
 
 // VerifyTunnel reads committed persistent rules plus all active permits
@@ -120,12 +154,28 @@ func (f *Firewall) VerifyTunnel(paths []string, luid uint64) error {
 	if luid == 0 {
 		return fmt.Errorf("wfp: tunnel interface LUID is zero")
 	}
-	return f.verify(paths, luid)
+	return f.verify(paths, luid, 0)
 }
 
-// A nonzero luid additionally requires exactly the canonical tunnel
-// permissions for this interface. BFE assigns the dynamic filter keys.
-func (f *Firewall) verify(paths []string, luid uint64) error {
+// VerifyPermits checks the permits that are open now, also while they are
+// partial or split over two sessions: each belongs to one of paths, has its
+// persistent rules, covers all four layers, is bound to luid and exists at
+// most once per open session. Unlike VerifyTunnel it does not require a
+// permit for every path.
+func (f *Firewall) VerifyPermits(paths []string, luid uint64, sessions int) error {
+	if luid == 0 {
+		return fmt.Errorf("wfp: tunnel interface LUID is zero")
+	}
+	if sessions < 1 {
+		return fmt.Errorf("wfp: no permit session to check")
+	}
+	return f.verify(paths, luid, sessions)
+}
+
+// A nonzero luid additionally checks the tunnel permits for this interface.
+// partial is 0 if exactly one is required for every canonical path, else the
+// number of sessions that may hold a copy. BFE assigns the dynamic keys.
+func (f *Firewall) verify(paths []string, luid uint64, partial int) error {
 	s, err := f.b.Open(false)
 	if err != nil {
 		return err
@@ -154,44 +204,60 @@ func (f *Firewall) verify(paths []string, luid uint64) error {
 		if err != nil {
 			return err
 		}
-		type permitKey struct {
-			path  string
-			layer Layer
-		}
-		permits := make(map[permitKey]FilterRecord)
+		permits := make(map[string]map[Layer][]FilterRecord)
 		if luid != 0 {
 			for _, rec := range recs {
 				if rec.Persistent || rec.Disabled || rec.Action != ActionPermit {
 					continue
 				}
-				key := permitKey{strings.ToLower(rec.Path), rec.Layer}
-				if _, duplicate := permits[key]; duplicate {
-					return fmt.Errorf("wfp: duplicate tunnel permit on %s", rec.Layer)
+				key := strings.ToLower(rec.Path)
+				if permits[key] == nil {
+					permits[key] = make(map[Layer][]FilterRecord)
 				}
-				permits[key] = rec
+				permits[key][rec.Layer] = append(permits[key][rec.Layer], rec)
 			}
 		}
+		var unreadable *UnreadableError
 		for _, path := range normalizePaths(paths) {
 			id, err := f.b.AppID(path)
 			if err != nil {
-				return err
+				if unreadable == nil {
+					unreadable = &UnreadableError{Err: err}
+				}
+				unreadable.Paths = append(unreadable.Paths, path)
+				if id = idx.recordedID(path); id == nil {
+					continue // no rules to check; a permit for it is unexpected below
+				}
 			}
 			a := app{path: path, id: id}
-			if err := idx.verify(a); err != nil {
-				return err
+			if drift := idx.verify(a); drift != nil {
+				return drift
 			}
-			if luid != 0 && manifest.Accepts(path) {
-				for _, want := range tunnelFilters([]app{a}, luid) {
-					key := permitKey{strings.ToLower(path), want.Layer}
-					if !permits[key].matches(want) {
-						return fmt.Errorf("wfp: missing or drifted tunnel permit on %s", want.Layer)
+			if luid == 0 || !manifest.Accepts(path) {
+				continue
+			}
+			key := strings.ToLower(path)
+			open := permits[key]
+			delete(permits, key)
+			if len(open) == 0 && (err != nil || partial > 0) {
+				continue // nothing is permitted, so nothing can be wrong
+			}
+			for _, want := range tunnelFilters([]app{a}, luid) {
+				if n := len(open[want.Layer]); n == 0 || n > max(1, partial) {
+					return fmt.Errorf("wfp: missing or duplicate tunnel permit on %s", want.Layer)
+				}
+				for _, rec := range open[want.Layer] {
+					if !rec.matches(want) {
+						return fmt.Errorf("wfp: drifted tunnel permit on %s", want.Layer)
 					}
-					delete(permits, key)
 				}
 			}
 		}
 		if len(permits) != 0 {
 			return fmt.Errorf("wfp: unexpected tunnel permits")
+		}
+		if unreadable != nil {
+			return unreadable
 		}
 		return nil
 	})

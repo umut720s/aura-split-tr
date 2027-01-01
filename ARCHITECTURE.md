@@ -215,7 +215,7 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   `ApplyResult.OverBudget` / `IncompleteError.OverBudget` ile bildirilir, geçiş eksik
   sayılır. Dinamik izin (`PermitOnTunnel`) aynı bütçeyi uygular. Bulma da profil başına
   128 yolda durur (`ErrCapReached`, diğer profiller etkilenmez).
-- **Güncelleme ve silme.** Normal bir tam taramada kaybolan yolun mevcut engeli en az üç dakika korunur. Eksik tarama bu süreyi sıfırlar. Eksik dosya bütçeyi kullanır ve aktif tünel izni almaz. `AddOnly` eksik taramaya dayanarak kalıcı engelleri budamaz. Hatalı izinlerin kaldırılması ve bozulmuş kuralların aynı işlem içinde onarımı yine yapılır. Kayıtlı tarayıcı için güncel güven doğrulaması kaybedilirse dinamik izin geri alınır.
+- **Güncelleme ve silme.** Normal bir tam taramada kaybolan yolun mevcut engeli en az üç dakika korunur. Eksik tarama bu süreyi sıfırlar. Eksik dosya bütçeyi kullanır ve aktif tünel izni almaz. `AddOnly` eksik taramaya dayanarak kalıcı engelleri budamaz. Hatalı izinlerin kaldırılması ve bozulmuş kuralların aynı işlem içinde onarımı yine yapılır. Kayıtlı tarayıcı için güncel güven doğrulaması kaybedilirse yalnız onun dinamik izni geri alınır. Tarayıcı sorunu hazır durumu engeller, Discord tünelinin açılmasını engellemez. Kimliği o an okunamayan bir dosya da hazır durumu engeller, ama kuralları bozulmamış programların açık izinlerini kapatmaz.
 - Program bulma: `HKLM\...\ProfileList` (yalnızca `S-1-5-21-*` ve `S-1-12-1-*`; okunamayan
   kullanıcı girdisi hata sayılır), her profilde
   `AppData\Local\{Discord,DiscordPTB,DiscordCanary,DiscordDevelopment}\Update.exe` ve
@@ -284,6 +284,8 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   `Run` `StateError` bildirip döner, `serviceRun` bunu `service.ErrFatal` ile sarar, gözetici
   yeniden denemez, hizmet sıfırdan farklı kodla durur ve SCM kurtarma eylemi temiz bir
   süreçte yeniden başlatır; arada kalıcı engeller Discord'u fail-closed tutar.
+  Tünel yenilenirken eski izin oturumu kapatılamazsa (`engine.ErrPermitClose`) aynı yol izlenir:
+  oturumu yalnızca sürecin bitmesi siler.
 - Engelleme modunda (tünel başlatılamadı) ve yeniden deneme aralığında izin yoktur.
   İzin açılamazsa tünel kapatılır ve başlatma hatası gibi engelleme moduna geçilir.
 - Hizmet `BFE` hizmetine bağımlıdır (MSI yazar; `setup` `service.Verify` ile komut satırını,
