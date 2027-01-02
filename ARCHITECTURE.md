@@ -218,11 +218,13 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
 - **Güncelleme ve silme.** Normal bir tam taramada kaybolan yolun mevcut engeli en az üç dakika korunur. Eksik tarama bu süreyi sıfırlar. Eksik dosya bütçeyi kullanır ve aktif tünel izni almaz. `AddOnly` eksik taramaya dayanarak kalıcı engelleri budamaz. Hatalı izinlerin kaldırılması ve bozulmuş kuralların aynı işlem içinde onarımı yine yapılır. Kayıtlı tarayıcı için güncel güven doğrulaması kaybedilirse yalnız onun dinamik izni geri alınır. Tarayıcı sorunu hazır durumu engeller, Discord tünelinin açılmasını engellemez. Kimliği o an okunamayan bir dosya da hazır durumu engeller, ama kuralları bozulmamış programların açık izinlerini kapatmaz.
 - Program bulma: `HKLM\...\ProfileList` (yalnızca `S-1-5-21-*` ve `S-1-12-1-*`; okunamayan
   kullanıcı girdisi hata sayılır), her profilde
-  `AppData\Local\{Discord,DiscordPTB,DiscordCanary,DiscordDevelopment}\Update.exe` ve
-  dört destekli kurulum kökündeki ve SquirrelTemp içindeki `Discord*Setup*.exe`, her
-  `app-*` içindeki bilinen istemci/yardımcı EXE'ler ve manifestte belirtilen
-  discord_utils/DiscordSystemHelper, discord_voice/audio_effects_helper ve
-  gpu_encoder_helper göreli yolları. Yol bileşenleri reparse point olamaz. Sınırlar: 64 profil,
+  `AppData\Local\{Discord,DiscordPTB,DiscordCanary,DiscordDevelopment}` kökündeki
+  `Update.exe`, `updater_bootstrap.exe` ve başlatıcı `Discord.exe`,
+  dört destekli kurulum kökündeki ve SquirrelTemp içindeki `Discord*Setup*.exe`, her sürüm
+  klasöründeki (`app-*`, yeni istemcinin `phoenix-*` klasörü ve aynı `ad-sürüm` biçimindeki
+  diğerleri) bilinen istemci/yardımcı EXE'ler ve manifestte belirtilen modül yolları
+  (discord_utils, discord_voice, discord_clips). Sürüm klasöründeki tanınmayan bir EXE
+  engellenir ama tünel izni almaz. Yol bileşenleri reparse point olamaz. Sınırlar: 64 profil,
   16 exe/klasör, modül seviyesi başına 64 giriş, kök listelemelerinde 4096 giriş,
   profil başına 128, toplam 1024 yol; sınır/okuma hatası `ErrCapReached`/incomplete
   üretir. Derin veya özel konumlar, Temp child launch kapsamı dışarıdadır.
@@ -239,7 +241,7 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   eksik/başarısız veya eski akış kapısı bekliyor) 10 sn'de bir. Değişmeyen envanterde de
   Apply/readback tekrarlanır; çözülmemiş programlar ve başarısız izinler yeniden denenir.
 - **Kalan güncelleme yarışı (mimari sınır):** kurallar tam yola bağlıdır; gelecekteki bir
-  sürüm ilk bağlantısından önce garanti olarak kapsanamaz. (1) Yeni `app-*` sürümü
+  sürüm ilk bağlantısından önce garanti olarak kapsanamaz. (1) Yeni bir sürüm
   izleyicinin uzlaştırması bitmeden (~1 sn) çalışır **ve** aynı anda tünel/hizmet
   çalışmıyorsa doğrudan çıkabilir (hizmet çalışırken sing-box süreç yolu kuralıyla onu
   tünele yönlendirir). (2) Hizmet durmuşken hazırlanmış bir sürüm hizmet yeniden başlayıp

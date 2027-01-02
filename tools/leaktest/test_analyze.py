@@ -375,7 +375,8 @@ class EvidenceTests(unittest.TestCase):
     def test_executable_manifest_parity(self):
         for root in a.EXECUTABLE_MANIFEST['roots']:
             base = 'C:/Users/fixture/AppData/Local/' + root + '/'
-            for tail in ('Update.exe', 'app-1/Discord.exe', 'app-1/audio_effects_helper.exe', 'DiscordPTBSetup.exe'):
+            for tail in ('Update.exe', 'app-1/Discord.exe', 'app-1/audio_effects_helper.exe', 'DiscordPTBSetup.exe',
+                         'updater_bootstrap.exe', 'phoenix-2.0.1/Discord.exe', 'phoenix-2.0.1/discord_media.exe'):
                 self.assertTrue(a.protected(base + tail))
             self.assertFalse(a.protected(base + 'utility.exe'))
         self.assertFalse(a.protected('C:/Users/fixture/AppData/Local/DiscordCustom/app-1/audio_effects_helper.exe'))

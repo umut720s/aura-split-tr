@@ -97,7 +97,7 @@ func TestProtectedAndSessionZeroProcesses(t *testing.T) {
 
 func TestUnresolvedManifestNamesWithoutAncestry(t *testing.T) {
 	exe := `C:\AppData\Local\Discord\app-1\Discord.exe`
-	for _, name := range []string{"Discord.exe", "DISCORDPTB.EXE", "DiscordCanary.exe", "DiscordDevelopment.exe", "Update.exe", "DiscordSetup.exe", "updater_launcher.exe", "DiscordSystemHelper.exe", "audio_effects_helper.exe", "gpu_encoder_helper.exe"} {
+	for _, name := range []string{"Discord.exe", "DISCORDPTB.EXE", "DiscordCanary.exe", "DiscordDevelopment.exe", "Update.exe", "DiscordSetup.exe", "updater_launcher.exe", "DiscordSystemHelper.exe", "audio_effects_helper.exe", "gpu_encoder_helper.exe", "updater_bootstrap.exe", "discord_media.exe", "Discord Helper (Crash Handler).exe", "discord_clips.exe"} {
 		t.Run(name, func(t *testing.T) {
 			for _, session := range []uint32{0, 1} {
 				p := Process{PID: 42, ParentPID: 99, Name: name, Unresolved: true, SessionKnown: true, SessionID: session}

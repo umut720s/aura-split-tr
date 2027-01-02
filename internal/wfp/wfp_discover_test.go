@@ -65,6 +65,50 @@ func TestDiscoverIn(t *testing.T) {
 	}
 }
 
+// A Discord installation as found on disk with client 1.0.9275. Every program
+// must get the block that outlives the service AND be eligible for the tunnel:
+// a missing block exposes it, a missing permit cuts it off.
+func TestDiscoverInCurrentLayout(t *testing.T) {
+	base := t.TempDir()
+	inst := filepath.Join(base, "u1", "AppData", "Local", "Discord")
+	want := []string{
+		"Discord.exe",
+		"Update.exe",
+		"updater_bootstrap.exe",
+		"app-1.0.9275/Discord.exe",
+		"app-1.0.9275/updater_bootstrap.exe",
+		"app-1.0.9275/updater_launcher.exe",
+		"app-1.0.9275/modules/discord_utils-1/discord_utils/DiscordSystemHelper.exe",
+		"app-1.0.9275/modules/discord_voice-1/discord_voice/audio_effects_helper.exe",
+		"app-1.0.9275/modules/discord_voice-1/discord_voice/gpu_encoder_helper.exe",
+		"phoenix-2.0.102170/Discord Helper (Crash Handler).exe",
+		"phoenix-2.0.102170/Discord.exe",
+		"phoenix-2.0.102170/DiscordHookHelper.exe",
+		"phoenix-2.0.102170/DiscordHookHelper64.exe",
+		"phoenix-2.0.102170/DiscordSystemHelper.exe",
+		"phoenix-2.0.102170/discord_media.exe",
+		"phoenix-2.0.102170/video-codec-probe.exe",
+		"phoenix-2.0.102170/modules/discord_clips-0/discord_clips/discord_clips.exe",
+	}
+	for _, p := range want {
+		touch(t, filepath.Join(inst, filepath.FromSlash(p)))
+	}
+	for _, p := range []string{"install-state/phoenix.toml", "packages/Discord.exe", "packages/other-1/Discord.exe"} {
+		touch(t, filepath.Join(inst, filepath.FromSlash(p)))
+	}
+	got, err := DiscoverIn([]string{filepath.Join(base, "u1")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(want)
+	if g := rel(inst, got); strings.Join(g, "\n") != strings.Join(want, "\n") {
+		t.Errorf("blocked programs:\n%s\nwant:\n%s", strings.Join(g, "\n"), strings.Join(want, "\n"))
+	}
+	if g := rel(inst, canonicalPaths(got)); strings.Join(g, "\n") != strings.Join(want, "\n") {
+		t.Errorf("programs that may use the tunnel:\n%s\nwant:\n%s", strings.Join(g, "\n"), strings.Join(want, "\n"))
+	}
+}
+
 // Every installed version is discovered (an older one may still run);
 // there is no per-install version cap any more.
 func TestDiscoverInCoversEveryVersion(t *testing.T) {
@@ -217,6 +261,8 @@ func TestVersionLess(t *testing.T) {
 		{"app-1.0.10", "app-1.0.9", false},
 		{"app-1.0", "app-1.0.1", true},
 		{"APP-2.0.0", "app-10.0.0", true},
+		{"app-1.0.9275", "phoenix-2.0.102170", true},
+		{"phoenix-2.0.1", "phoenix-10.0.0", true},
 	}
 	for _, c := range cases {
 		if got := versionLess(c.a, c.b); got != c.want {
