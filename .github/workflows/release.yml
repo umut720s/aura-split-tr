@@ -13,7 +13,7 @@
 #   6. creates signed build provenance (actions/attest-build-provenance)
 #      for the exe, the msi and the zip,
 #   7. uploads them as workflow artifacts,
-#   8. optionally creates a DRAFT GitHub release.
+#   8. optionally creates a DRAFT GitHub release (unsigned: pre-release tags only).
 #
 # Nothing is ever published automatically: the release stays a draft until a
 # maintainer reviews it and clicks "Publish" by hand.
@@ -94,7 +94,11 @@ jobs:
               throw 'Signing requires a supported method, main dispatch, certificate pin and timestamp server.'
             }
           } elseif ($env:REQUEST_DRAFT -eq 'true') {
-            throw 'Unsigned builds are for testing only. No release draft will be created.'
+            # The betas are unsigned and say so. A final version must be signed.
+            if ($env:TAG -notmatch '-') {
+              throw 'Without signing only a pre-release tag such as v1.2.3-beta can become a release draft.'
+            }
+            Write-Host '::warning::The draft will contain UNSIGNED files. Say so in the release notes.'
           }
           "version=$($env:TAG.Substring(1))" >> $env:GITHUB_OUTPUT
 
@@ -229,7 +233,7 @@ jobs:
 
   draft-release:
     needs: build
-    if: ${{ inputs.create_draft_release && vars.AURA_SIGNING_METHOD == 'signtool-pfx' }}
+    if: ${{ inputs.create_draft_release }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

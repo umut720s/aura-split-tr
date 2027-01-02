@@ -175,17 +175,17 @@ provenance are generated. Never ship the cleanup tool separately.
   at repository level. Dispatch from main for a reviewed tag pointing at
   that exact commit. The runner loads the PFX in memory and removes its
   temporary certificate registration. Never export a hardware-backed key.
-- With the method unset, only unsigned test artifacts are possible in this
-  workflow. Requesting a draft fails. No signing identity is provisioned by
-  this repository. An attestation and a checksum do not identify a Windows
-  publisher. See [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool).
+- With the method unset, the files are unsigned. A draft is then possible only
+  for a pre-release tag such as `v0.1.2-beta`, and its notes must say that the
+  files are unsigned. No signing identity is provisioned by this repository.
+  An attestation and a checksum do not identify a Windows publisher. See [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool).
 
 ### Download checks
 
 1. Checksum (PowerShell):
 
    ```powershell
-   (Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\AuraSplitTR-0.1.2-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
    (Get-FileHash .\aurasplit.exe -Algorithm SHA256).Hash.ToLower()
    Get-Content .\SHA256SUMS.txt
    ```
@@ -195,7 +195,7 @@ provenance are generated. Never ship the cleanup tool separately.
 2. Provenance (requires the GitHub CLI):
 
    ```sh
-   gh attestation verify AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
+   gh attestation verify AuraSplitTR-0.1.2-beta-x64.msi --repo umut720s/aura-split-tr
    gh attestation verify aurasplit.exe --repo umut720s/aura-split-tr
    ```
 

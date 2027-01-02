@@ -1,14 +1,12 @@
 # Güvenlik / Security
 
-> 30 Aralık 2026 · [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta) bilinen riskleri olan tek herkese açık pakettir. v0.1.1-beta yayımlanmadı. Kaynak kodundaki korumaları eski paketlerde varsaymayın.
+> Son sürüm [v0.1.2-beta](https://github.com/umut720s/aura-split-tr/releases). v0.1.0-beta eskidi ve aşağıdaki korumaların çoğunu içermez.
 >
-> 30 December 2026 · The only public build is v0.1.0-beta, with known risks. v0.1.1-beta is unreleased. The source-level protections below do not apply retroactively.
-
-[Test adayının kapsamı ve doğrulama sınırları](docs/RELEASE_CANDIDATE.md) · [Candidate review](https://github.com/umut720s/aura-split-tr/pull/1)
+> The latest version is v0.1.2-beta. v0.1.0-beta is outdated and lacks most of the protections below.
 
 ## Deneysel beta — doğrulama kapsamı
 
-**v0.1.1-beta üretime hazır değildir; exe/MSI imzasızdır ve bağımsız paket düzeyi doğrulaması yoktur.** Yalnızca tek Windows 11 x64 bilgisayarda test edildi. İlk kayıtlar IPv4-only Ethernet ve Kaspersky Plus açıkken alındı; sonraki R3/R4 denemeleri iki fiziksel adaptörü kapsar.
+**v0.1.2-beta deneyseldir; exe/MSI imzasızdır ve bağımsız paket düzeyi doğrulaması yoktur.** Yalnızca tek Windows 11 x64 bilgisayarda test edildi. İlk kayıtlar IPv4-only Ethernet ve Kaspersky Plus açıkken alındı; sonraki R3/R4 denemeleri iki fiziksel adaptörü kapsar.
 
 [Canlı test kaydı](docs/testing/phase3_live_results_2026-11-22.md): WARP ve Proton ile örneklenen Discord TCP soketleri TUN üzerindeydi. Genel WireGuard seçeneğinde yine Proton `.conf` kullanıldı; diğer genel sağlayıcılar canlı test edilmedi. Stop/crash/ağ kesintisinde olumlu TCP örneklemesi, UDP/DNS/IPv6 veya açılış penceresi için izolasyon kanıtı değildir.
 
@@ -18,7 +16,7 @@ R3'te iki adaptörle DNS/İnternet kesildi; R4'te ikisi de İnternet erişimine 
 
 [Ağ izolasyonu denetimi](docs/audits/network_isolation_audit.md) ve [iyileştirme planı — P0 progress](docs/audits/security_remediation_plan.md#p0-progress) açık bulguları korur. Deneysel yayın, güvenlik kabul kapısının geçildiği anlamına gelmez. [README — bilinen sınırlar](README.md#bilinen-sınırlar) kullanıcı kapsamını özetler. Zorlanmış MSI geri alma/kurtarma hata yolları, yerel IPv6 ve diğer makineler/antivirüsler canlıda doğrulanmadı.
 
-[Sürüm notları / Release notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
+[Sürüm notları / Release notes](docs/RELEASE_NOTES_v0.1.2-beta.md)
 
 ## Tehdit modeli (özet)
 
@@ -64,7 +62,7 @@ R3'te iki adaptörle DNS/İnternet kesildi; R4'te ikisi de İnternet erişimine 
   bağımlılığıyla çalıştığını doğrular. Uymuyorsa MSI onarımını ister. Yeni profil ancak
   çalışan hizmet durdurulduktan sonra eskisinin yerine geçer. MSI hizmeti **El ile**
   başlatma türüyle kaydeder; yalnızca yapılandırma onu otomatik yapar.
-- **İmza.** **v0.1.1-beta dosyaları (exe ve MSI) Authenticode ile imzalı DEĞİLDİR.**
+- **İmza.** **v0.1.2-beta dosyaları (exe ve MSI) Authenticode ile imzalı DEĞİLDİR.**
   Windows SmartScreen ve antivirüs ürünleri uyarı verebilir. Her dosyanın SHA-256
   özetini aynı sürümün `SHA256SUMS.txt` dosyasıyla karşılaştırın ve GitHub derleme
   kaynağı doğrulamasını (build provenance attestation) yapın:
@@ -225,7 +223,7 @@ files, `profile.json`, private/preshared keys, WARP tokens or unredacted logs. T
 within 7 days, triage within 14 days, fix and coordinated disclosure within
 90 days. Only the latest release is supported.
 
-Known limitations include ordinary browsers, delegated DNS, misattributed connections and the first connection of a newly installed executable. The candidate rejects private targets for protected or unidentified flows reaching the TUN. Unidentified public TCP/UDP can use the VPN or be blocked, including WSL2 NAT. The optional dedicated Firefox path covers enrolled executables only. Its policy file is checked separately from actual browser behavior. Fully exit Discord and the dedicated browser before activation. Neither a connectivity probe nor a readiness check proves isolation.
+Known limitations include ordinary browsers, delegated DNS, misattributed connections and the first connection of a newly installed executable. It rejects private targets for protected or unidentified flows reaching the TUN. Unidentified public TCP/UDP can use the VPN or be blocked, including WSL2 NAT. The optional dedicated Firefox path covers enrolled executables only. Its policy file is checked separately from actual browser behavior. Fully exit Discord and the dedicated browser before activation. Neither a connectivity probe nor a readiness check proves isolation.
 
 See [README limitations](README.md#known-limitations), the [isolation audit](docs/audits/network_isolation_audit.md), [remediation plan / P0 progress](docs/audits/security_remediation_plan.md#p0-progress) and [multi-NIC analysis](docs/audits/r3_multinic_analysis.md). Experimental publication does not close findings or satisfy the security acceptance gate.
 
