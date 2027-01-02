@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 
 	"aurasplit/internal/paths"
 	"aurasplit/internal/service"
@@ -52,7 +53,14 @@ func systemRecoverStateOps() recoverStateOps {
 		},
 		setStartType: service.SetStartType, start: service.Start, stop: service.Stop,
 		snapshot: func() (bool, []string, error) { return newPolicy().Snapshot() },
-		apply:    func(p []string, mode wfp.ApplyMode) (wfp.ApplyResult, error) { return newPolicy().Apply(p, mode) },
+		apply: func(p []string, mode wfp.ApplyMode) (wfp.ApplyResult, error) {
+			pol := newPolicy()
+			result, err := pol.Apply(p, mode)
+			if err == nil {
+				err = wfp.VerifyPolicy(pol, p)
+			}
+			return result, err
+		},
 	}
 }
 
@@ -111,7 +119,19 @@ func restoreRecoverState(ops recoverStateOps) error {
 	if s.PolicyInstalled {
 		// Recovery may have failed partway through removal. Keep surviving
 		// blocks and restore captured paths without pruning or discovery.
-		_, err := ops.apply(s.ProtectedPaths, wfp.AddOnly)
+		result, err := ops.apply(s.ProtectedPaths, wfp.AddOnly)
+		if err == nil {
+			restored := make(map[string]bool)
+			for _, p := range result.Covered {
+				restored[strings.ToLower(p)] = true
+			}
+			for _, p := range s.ProtectedPaths {
+				if !restored[strings.ToLower(p)] {
+					err = errors.New("kaydedilen WFP engellerinin tümü geri yüklenemedi")
+					break
+				}
+			}
+		}
 		errs = append(errs, err)
 	}
 	if !s.Exists {

@@ -56,6 +56,9 @@ func cmdStatus() int {
 		in.policyFromState = true
 	}
 
+	if in.state != nil && protectionReady(*in.state) && in.policyKnown && in.policyInstalled && !in.policyFromState {
+		in.policyVerified = livePolicyReady(*in.state)
+	}
 	fmt.Println("Hizmet:  ", paths.ServiceName)
 	for _, l := range describeStatus(in, time.Local) {
 		fmt.Println(l)
@@ -88,6 +91,7 @@ type statusInput struct {
 	policyInstalled bool
 	policyApps      int
 	policyFromState bool
+	policyVerified  bool // fresh manifest, block AND actual tunnel-permit readback
 }
 
 func yesNo(b bool) string {
@@ -181,7 +185,9 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 	// The permit is only claimed for what it covers: a partial or failed
 	// permit is shown as such.
 	permitFull := permit && prot.PermitComplete
-	ready := tunnel && ts != nil && protectionReady(*ts) && (!in.policyKnown || in.policyInstalled)
+	liveCoverage := prot != nil && in.policyKnown && in.policyInstalled && !in.policyFromState &&
+		in.policyVerified && prot.Apps > 0 && in.policyApps == prot.Apps
+	ready := tunnel && ts != nil && protectionReady(*ts) && liveCoverage
 	switch {
 	case !in.policyKnown:
 		add("PROTECTION_ACTIVE:         bilinmiyor (WFP okunamadı; yönetici olarak çalıştırın)")
@@ -192,6 +198,8 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 		}
 		permitText := "kapalı"
 		switch {
+		case permitFull && !liveCoverage:
+			permitText = "hizmet açık bildirdi, canlı doğrulama eksik"
 		case permitFull:
 			permitText = fmt.Sprintf("açık (%d program)", prot.PermitApps)
 		case permit:
@@ -203,14 +211,16 @@ func describeStatus(in statusInput, loc *time.Location) []string {
 		add("PROTECTION_ACTIVE:         HAYIR — kalıcı WFP politikası yok")
 	}
 	if prot != nil && prot.Applied {
-		if prot.Complete {
-			add("  Kapsam:                  TAM — bulunan %d Discord programının tümü engelleniyor (yalnızca bulunanlar)", prot.Apps)
+		if prot.Complete && !liveCoverage {
+			add("  Kapsam:                  DOĞRULANAMADI — canlı WFP kaydı, manifest ve tünel izni birlikte doğrulanamadı.")
+		} else if prot.Complete {
+			add("  Kapsam:                  TAM — bulunan %d program için kalıcı kurallar ve tünel izinleri denetlendi", prot.Apps)
 		} else {
 			reason := prot.Incomplete
 			if reason == "" {
 				reason = "bulma tamamlanmadı"
 			}
-			add("  Kapsam:                  EKSİK — %s; yalnızca %d program fail-closed, hiçbir kural silinmedi, yeniden deneniyor", reason, prot.Apps)
+			add("  Kapsam:                  EKSİK — %s. Hizmet %d program bildirdi, yeniden deneniyor", reason, prot.Apps)
 		}
 	}
 	if prot != nil && prot.Error != "" {
@@ -300,7 +310,7 @@ func cmdStartMSI() int {
 		fmt.Println("Uyarı: hizmet başlatılamadı:", err)
 		return 0
 	}
-	fmt.Println("Hizmet çalışıyor.")
+	fmt.Println("Hizmet çalışıyor. Koruma durumunu ayrıca denetleyin.")
 	return 0
 }
 
@@ -316,14 +326,27 @@ func cmdStop() int {
 		return 1
 	}
 	fmt.Println("Hizmet durduruldu.")
-	if installed, _, err := policyInstalled(); err == nil && installed {
-		fmt.Println("Discord ENGELLİ kalır (fail-closed): tünel çalışmadığı için Discord hiçbir yere bağlanamaz.")
-		fmt.Println("Tekrar tünelden kullanmak için:      aurasplit.exe start")
-		fmt.Println("Doğrudan bağlantıya izin vermek için: aurasplit.exe disable")
-	} else {
-		fmt.Println("Kalıcı engelleme kuralı bulunamadı; Discord doğrudan bağlantıyı kullanır.")
+	installed, n, err := policyInstalled()
+	fmt.Println(stoppedPolicyMessage(installed, n, err))
+	if err != nil {
+		return 1
+	}
+	if installed {
+		fmt.Println("Tüneli yeniden başlatmak için aurasplit.exe start komutunu kullanın.")
+		fmt.Println("Engelleri kaldırmak için aurasplit.exe disable komutunu kullanın.")
 	}
 	return 0
+}
+
+func stoppedPolicyMessage(installed bool, n int, err error) string {
+	switch {
+	case err != nil:
+		return "Kalıcı WFP kuralları okunamadı. Kapsam bilinmiyor. Yönetici olarak status ile denetleyin."
+	case !installed || n <= 0:
+		return "Doğrulanan kalıcı program engeli yok. Discord doğrudan bağlanabilir."
+	default:
+		return fmt.Sprintf("%d program yolu için kalıcı WFP engeli doğrulandı. Eski bağlantılar, diğer yollar ve sistem DNS sorguları doğrudan çıkabilir.", n)
+	}
 }
 
 func cmdRestart() int {
@@ -336,7 +359,7 @@ func cmdRestart() int {
 		return 1
 	}
 	fmt.Println("Hizmet yeniden başlatıldı.")
-	return 0
+	return finishProtectionStart(setupStartTimeout)
 }
 
 // cmdDisable stops the service, keeps it from starting at boot and
@@ -424,7 +447,7 @@ Kaldırma; Discord engelleme kurallarını (WFP), hizmeti, programı ve
 ya da klasör güvenilir değilse hiçbir şey silinmez; klasör elle incelemeniz
 için bırakılır. Ardından Discord doğrudan bağlantıyı kullanır.
 
-Yalnızca Discord'u hemen doğrudan bağlantıya döndürmek için:
+Kalıcı uygulama engellerini kaldırmak için
   aurasplit.exe recover`)
 	return 1
 }
@@ -492,7 +515,7 @@ func cmdRun(debug bool) int {
 		fail("Tünel çalıştırılamadı.", err)
 		return 1
 	}
-	fmt.Println("Durduruldu. Kalıcı kurallar yüklüyse Discord şimdi engellidir; hizmeti başlatın: aurasplit.exe start")
+	fmt.Println("Durduruldu. Kapsamı status ile denetleyin. Hizmeti başlatmak için aurasplit.exe start komutunu kullanın.")
 	return 0
 }
 
@@ -514,8 +537,8 @@ func cmdService() int {
 // read from or written to a directory that only SYSTEM and Administrators
 // control.
 //
-// A close timeout inside the engine is terminal for the process (see
-// engine.ErrCloseTimeout): serviceRun returns service.ErrFatal, the
+// A tunnel or permit that cannot be closed is terminal for the process (see
+// engine.NeedsProcessRestart): serviceRun returns service.ErrFatal, the
 // supervisor stops retrying and the service stops with a non-zero exit
 // code, which triggers the configured SCM restart.
 //
@@ -572,13 +595,19 @@ func serviceRun(ctx context.Context) error {
 		OnConnectivity: sw.setConnectivity,
 		OnEgress:       sw.setEgress,
 	})
-	if errors.Is(err, engine.ErrCloseTimeout) && ctx.Err() == nil {
-		// A sing-box instance did not close: it may still own the TUN,
-		// routes and filters. No new instance is started in this process;
-		// the service exits with a failure code so the SCM recovery action
-		// restarts it in a fresh process. The persistent WFP blocks stay
-		// in place meanwhile (fail-closed).
-		sw.logf("ERROR", "tunnel instance did not close; exiting the service process for a clean restart: "+err.Error())
+	if ctx.Err() == nil && engine.NeedsProcessRestart(err) {
+		sw.logf("ERROR", "tunnel or permit did not close; exiting the service process for a clean restart: "+err.Error())
+	}
+	return supervisorError(ctx, err)
+}
+
+// supervisorError marks the errors after which a sing-box instance or a WFP
+// permit session may survive in this process. No new instance is started
+// next to it: the service exits with a failure code, so the SCM recovery
+// action restarts it in a fresh process. The persistent WFP blocks stay in
+// place meanwhile (fail-closed). A requested stop is never a failure.
+func supervisorError(ctx context.Context, err error) error {
+	if ctx.Err() == nil && engine.NeedsProcessRestart(err) {
 		return fmt.Errorf("%w: %w", service.ErrFatal, err)
 	}
 	return err

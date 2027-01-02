@@ -82,9 +82,10 @@ type addrRow struct {
 
 // routeRow is one route (MIB_IPFORWARD_ROW2), in route table order.
 type routeRow struct {
-	ifIndex uint32
-	prefix  netip.Prefix
-	metric  uint32 // route metric (MIB_IPFORWARD_ROW2.Metric)
+	ifIndex  uint32
+	prefix   netip.Prefix
+	metric   uint32  // route metric (MIB_IPFORWARD_ROW2.Metric)
+	gateway4 [4]byte // IPv4 next hop, kept in memory for link-change detection
 }
 
 var (
@@ -114,6 +115,14 @@ func usableGlobalV6(a netip.Addr) bool {
 // metric wins, the first one on a tie. ok is false when there is none
 // (sing-tun: ErrNoRoute).
 func defaultV4Interface(ifaces map[uint32]ifaceRow, v4routes []routeRow) (idx uint32, ok bool) {
+	link := defaultV4Link(ifaces, v4routes)
+	return link.index, link.up
+}
+
+// Keep the next hop from the same winning row. A DHCP change can replace
+// the gateway without changing the interface index or interface metric.
+func defaultV4Link(ifaces map[uint32]ifaceRow, v4routes []routeRow) physicalLink {
+	var link physicalLink
 	lowest := ^uint32(0)
 	for _, r := range v4routes {
 		if r.prefix != defaultV4 {
@@ -131,10 +140,11 @@ func defaultV4Interface(ifaces map[uint32]ifaceRow, v4routes []routeRow) (idx ui
 		}
 		// uint32 addition wraps exactly like sing-tun's.
 		if m := r.metric + ifc.v4Metric; m < lowest {
-			lowest, idx, ok = m, r.ifIndex, true
+			lowest = m
+			link = physicalLink{index: r.ifIndex, up: true, gateway: r.gateway4}
 		}
 	}
-	return idx, ok
+	return link
 }
 
 // decideHostIPv6 is the pure decision (unit-tested with fake tables). The

@@ -97,7 +97,7 @@ func TestProtectedAndSessionZeroProcesses(t *testing.T) {
 
 func TestUnresolvedManifestNamesWithoutAncestry(t *testing.T) {
 	exe := `C:\AppData\Local\Discord\app-1\Discord.exe`
-	for _, name := range []string{"Discord.exe", "DISCORDPTB.EXE", "DiscordCanary.exe", "DiscordDevelopment.exe", "Update.exe", "DiscordSetup.exe", "updater_launcher.exe", "DiscordSystemHelper.exe", "audio_effects_helper.exe", "gpu_encoder_helper.exe"} {
+	for _, name := range []string{"Discord.exe", "DISCORDPTB.EXE", "DiscordCanary.exe", "DiscordDevelopment.exe", "Update.exe", "DiscordSetup.exe", "updater_launcher.exe", "DiscordSystemHelper.exe", "audio_effects_helper.exe", "gpu_encoder_helper.exe", "updater_bootstrap.exe", "discord_media.exe", "Discord Helper (Crash Handler).exe", "discord_clips.exe"} {
 		t.Run(name, func(t *testing.T) {
 			for _, session := range []uint32{0, 1} {
 				p := Process{PID: 42, ParentPID: 99, Name: name, Unresolved: true, SessionKnown: true, SessionID: session}
@@ -172,5 +172,25 @@ func TestEnrollmentGenerationsRetireCutoffs(t *testing.T) {
 		if !g.cutoffs[manifest.Normalize(exe)].After(first) {
 			t.Fatal("cutoff not renewed")
 		}
+	}
+}
+
+func TestBrowserBlocksReadyWithoutExtendingCloseConsent(t *testing.T) {
+	exe := `C:\Program Files\AuraSplitTR-Browser\firefox.exe`
+	entries := []string{exe}
+	if CanCloseDiscord(exe, entries) {
+		t.Fatal("browser would be terminated by Discord consent")
+	}
+	g := &Gate{}
+	for _, p := range []Process{
+		{PID: 42, Image: exe, Started: time.Now().Add(-time.Hour)},
+		{PID: 43, Name: "FireFox.exe", Unresolved: true},
+	} {
+		if ok, why := g.Check(fakeSource{procs: []Process{p}}, entries); ok {
+			t.Fatal(why)
+		}
+	}
+	if ok, why := g.Check(fakeSource{}, entries); !ok {
+		t.Fatal(why)
 	}
 }

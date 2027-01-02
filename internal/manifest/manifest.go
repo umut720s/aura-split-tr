@@ -21,14 +21,33 @@ func names() string {
 	return "(?:" + strings.Join(out, "|") + ")"
 }
 
+// Discord keeps every client version in its own directory: app-1.0.9275 and,
+// for the next client, phoenix-2.0.102170. Any other name of that form counts
+// too: an unknown one would run without a block while status reports full
+// coverage.
+const versionDir = `(?:app-[^\\]+|[a-z]+-[0-9][^\\]*)`
+
+var versionDirMatcher = regexp.MustCompile(`(?i)^` + versionDir + `$`)
+
+// VersionDir reports whether name is a client directory of an installation.
+func VersionDir(name string) bool { return versionDirMatcher.MatchString(name) }
+
 // PathRegex uses only syntax shared by Go RE2 and Python re.
 func PathRegex() string {
 	desktop := names() + `\.exe`
-	helpers := `(?:updater_launcher|DiscordSystemHelper|audio_effects_helper|gpu_encoder_helper)\.exe`
-	modules := `modules\\(?:discord_utils-[^\\]+\\discord_utils\\DiscordSystemHelper|discord_voice-[^\\]+\\discord_voice\\(?:audio_effects_helper|gpu_encoder_helper))\.exe`
+	helpers := `(?:updater_launcher|updater_bootstrap|DiscordSystemHelper|audio_effects_helper|gpu_encoder_helper|Discord Helper \([^\\()]+\)|DiscordHookHelper(?:64)?|discord_media|discord_clips|video-codec-probe)\.exe`
+	modules := `modules\\(?:discord_utils-[^\\]+\\discord_utils\\DiscordSystemHelper|discord_voice-[^\\]+\\discord_voice\\(?:audio_effects_helper|gpu_encoder_helper)|discord_clips-[^\\]+\\discord_clips\\discord_clips)\.exe`
 	installer := `Discord[^\\]*Setup[^\\]*\.exe`
-	return `(?i)\\AppData\\Local\\(?:` + names() + `\\(?:Update\.exe|` + installer + `|app-[^\\]+\\(?:` + desktop + `|` + helpers + `|` + modules + `))|SquirrelTemp\\` + installer + `)$`
+	return `(?i)(?:` + browserPath + `|\\AppData\\Local\\(?:` + names() + `\\(?:Update\.exe|updater_bootstrap\.exe|` + desktop + `|` + installer + `|` + versionDir + `\\(?:` + desktop + `|` + helpers + `|` + modules + `))|SquirrelTemp\\` + installer + `))$`
 }
+
+// The dedicated browser is deliberately separate from all ordinary browser
+// installations. Only direct children of this opt-in root qualify. WFP
+// discovery independently checks Known Folder resolution and directory ACLs.
+const browserPath = `^[A-Za-z]:\\Program Files\\AuraSplitTR-Browser\\[^\\/:]+\.exe`
+const BrowserClass = "dedicated-browser"
+
+var browserMatcher = regexp.MustCompile(`(?i)` + browserPath + `$`)
 
 var matcher = regexp.MustCompile(PathRegex())
 
@@ -61,6 +80,9 @@ func Exact(image string, entries []string) bool {
 func Class(p string) string {
 	if !Accepts(p) {
 		return ""
+	}
+	if browserMatcher.MatchString(Normalize(p)) {
+		return BrowserClass
 	}
 	n := path.Base(strings.ReplaceAll(Normalize(p), `\`, "/"))
 	if n == "update.exe" {

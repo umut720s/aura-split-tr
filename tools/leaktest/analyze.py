@@ -40,14 +40,20 @@ def exact(f, n):
     return b
 
 
-def options(data, endian):
+def options(data, endian, singleton_sizes):
     result = {}
     while data:
         if len(data) < 4:
             raise ParseError('Short pcapng option')
         code, size = struct.unpack(endian + 'HH', data[:4])
         if code == 0:
+            if size or any(data[4:]):
+                raise ParseError('Invalid pcapng end-of-options')
             break
+        # Never let a second direction, timestamp or drop option silently
+        # replace the first. Other options such as comments may repeat.
+        if code in singleton_sizes and (code in result or size != singleton_sizes[code]):
+            raise ParseError('Invalid or repeated pcapng evidence option')
         if 4 + ((size + 3) & ~3) > len(data):
             raise ParseError('Truncated pcapng option')
         result[code] = data[4:4 + size]
@@ -113,7 +119,7 @@ def packets(path, detailed=False):
                     if len(b) < 8:
                         raise ParseError('Short interface block')
                     link, _, snap = struct.unpack(e + 'HHI', b[:8])
-                    opts = options(b[8:], e)
+                    opts = options(b[8:], e, {9: 1, 14: 8})
                     resolution = opts.get(9, b'\x06')[0]
                     scale = (2 ** -(resolution & 127)) if resolution & 128 else 10 ** -resolution
                     offset = struct.unpack(e + 'q', opts[14])[0] if 14 in opts else 0
@@ -128,7 +134,7 @@ def packets(path, detailed=False):
                     link, snap, scale, offset = interfaces[idx]
                     if snap and cap > snap:
                         raise ParseError('Packet exceeds snaplen')
-                    opts = options(b[20 + ((cap + 3) & ~3):], e)
+                    opts = options(b[20 + ((cap + 3) & ~3):], e, {2: 4, 4: 8})
                     flags = struct.unpack(e + 'I', opts.get(2, b'\0' * 4))[0]
                     if (kind == 2 and struct.unpack(e + 'H', b[2:4])[0] not in (0, 65535)) or (4 in opts and any(opts[4])) or flags & 0xffff0000:
                         raise ParseError('Packet drops or receive errors detected')
@@ -139,7 +145,7 @@ def packets(path, detailed=False):
                 elif kind == 5:
                     if len(b) < 12:
                         raise ParseError('Short interface statistics')
-                    stats = options(b[12:], e)
+                    stats = options(b[12:], e, {5: 8, 7: 8})
                     if any(any(stats.get(code, b'')) for code in (5, 7)):
                         raise ParseError('Interface drops detected')
                 elif kind == 3:
@@ -201,9 +207,13 @@ def network(frame):
 
 
 def dns_queries(b):
-    if len(b) < 12 or b[2] & 0x80:
+    if len(b) < 12:
+        raise ValueError('Incomplete DNS header')
+    if b[2] & 0x80:
         return []
     count = int.from_bytes(b[4:6], 'big')
+    if count > 1024:
+        raise ValueError('DNS question limit reached')
     pos, names = 12, []
 
     def name_at(start):
@@ -229,7 +239,7 @@ def dns_queries(b):
             if len(seen) > 255:
                 raise ValueError('DNS name too long')
 
-    for _ in range(min(count, 1024)):
+    for _ in range(count):
         name, pos = name_at(pos)
         if pos + 4 > len(b):
             raise ValueError('Incomplete DNS question')
@@ -442,6 +452,8 @@ def analyze(path, metadata=None, local_ips=(), private=False):
                 except ValueError:
                     warnings.add('Incomplete or malformed DNS query skipped.')
                 pos += n
+            if pos != len(data):
+                warnings.add('Incomplete DNS-over-TCP message skipped.')
         for name in tls_names(data):
             emit('tls_sni', name, src, dst, sport, dport, False)
         for name in http_names(data):
@@ -504,7 +516,7 @@ def analyze_run(manifest_path, review=None):
         inventory = EXECUTABLE_MANIFEST
     snapshots = json_lines(root / 'snapshots.jsonl')
     controls = json_lines(root / 'controls.jsonl') if (root / 'controls.jsonl').exists() else []
-    if not meta.get('capture_complete'):
+    if meta.get('capture_complete') is not True:
         issues.add('incomplete_capture')
     if not snapshots:
         issues.add('missing_process_inventory')
@@ -530,7 +542,7 @@ def analyze_run(manifest_path, review=None):
     for field in ('loss_checked', 'coverage_checked', 'scenario_stimulus_observed', 'encrypted_metadata_checked', 'outer_correlation_checked'):
         if review.get(field) is not True:
             issues.add(field + '_not_reviewed')
-    if review.get('capture_loss', True):
+    if review.get('capture_loss') is not False:
         issues.add('capture_loss_or_unknown')
     if meta.get('inventory_errors'):
         issues.add('inventory_errors')
@@ -542,6 +554,8 @@ def analyze_run(manifest_path, review=None):
                 or epoch(meta['ended']) - epoch(snapshots[-1]['time']) > meta.get('max_snapshot_gap', 5)):
             issues.add('inventory_window_gap')
     interfaces = meta.get('interfaces', [])
+    if any(i['kind'] not in ('physical', 'tun') for i in interfaces):
+        issues.add('unknown_interface_kind')
     physical = {int(i['if_index']) for i in interfaces if i['kind'] == 'physical'}
     for snapshot in snapshots:
         if not set(snapshot['active_physical']).issubset(physical):
@@ -552,22 +566,80 @@ def analyze_run(manifest_path, review=None):
     if any(not p for _, p in peers):
         issues.add('missing_runtime_peer')
 
+    # A TCP connection begins with a SYN. Its sequence number tells a new connection on the same
+    # addresses and ports from a retransmission, also when no sample ever saw the new one.
+    handshakes = {}
+    for iface in interfaces:
+        for filename in iface.get('pcapng', []):
+            try:
+                for packet in packets(root / filename, detailed=True):
+                    net = network(packet['frame']) if packet['link'] == 1 and packet['timestamp'] is not None else None
+                    if not net or net[3] != 6 or net[5] or len(net[4]) < 20 or net[4][13] & 0x12 != 0x02:
+                        continue
+                    _, src, dst, _, data, _ = net
+                    sport, dport = struct.unpack('!HH', data[:4])
+                    handshakes.setdefault(frozenset([(src, sport), (dst, dport)]), []).append(
+                        (packet['timestamp'], src, sport, data[4:8]))
+            except (OSError, ValueError, struct.error):
+                pass  # The evaluation below reads the same file and reports it.
+    for started in handshakes.values():
+        started.sort()
+
+    def connection(ends, time):
+        """The handshake in force on these two ends at that time; None if it predates the capture."""
+        current = None
+        for at, *identity in handshakes.get(ends, ()):
+            if at > time:
+                break
+            current = identity
+        return current
+
     def owner(time, proto, src, sport, dst, dport):
         # Use both neighbouring samples, bounded in time. PID reuse is distinguished by start time.
         candidates = {}
+        ends = frozenset([(src, sport), (dst, dport)])
         for snap in snapshots:
             if abs(epoch(snap['time']) - time) > meta.get('max_snapshot_gap', 5):
                 continue
             procs = {int(p['pid']): p for p in snap['processes']}
+            # A row describes the connection that existed while the sockets were read. If a new one
+            # began during that query, the row can belong to either and explains neither.
+            read = epoch(snap.get('sockets_time') or snap['time'])
+            until = epoch(snap['sockets_until']) if snap.get('sockets_until') else read
+            same = proto != 6 or connection(ends, read) == connection(ends, until) == connection(ends, time)
             for sock in snap['sockets']:
                 if sock['proto'] != proto or int(sock['local_port']) != sport or sock['local_ip'] not in (src, '0.0.0.0', '::'):
                     continue
                 if proto == 6 and (sock['remote_ip'], int(sock['remote_port'])) != (dst, dport):
                     continue
+                # Windows lists a closed connection in TIME_WAIT under PID 0. It names
+                # no owner, but hides none either: if the packet belongs to another
+                # connection than an open row, the handshakes tell them apart.
+                if proto == 6 and int(sock['pid']) == 0 and sock.get('state') == 'TimeWait':
+                    continue
                 p = procs.get(int(sock['pid']))
-                if p and p.get('exe') and p.get('started') and epoch(p['started']) <= time:
-                    candidates[(p['pid'], p['started'])] = p
+                # A second matching socket with hidden ownership must not
+                # disappear from consideration just because one owner is known.
+                if not p or not p.get('exe') or not p.get('started'):
+                    return None
+                if same and epoch(p['started']) <= time:
+                    candidates[(p['pid'], p['started'], p['exe'].casefold())] = p
         return next(iter(candidates.values())) if len(candidates) == 1 else None
+
+    def image_name(process):
+        return process['exe'].replace('\\', '/').rsplit('/', 1)[-1].casefold()
+
+    nonces = set()
+    tunnel_markers = {}
+    escaped_controls = set()
+    for c in controls:
+        nonce = c['nonce']
+        if (c['mode'] not in ('direct', 'tunnel') or nonce in nonces
+                or not re.fullmatch(r'AURA-P0B-[0-9a-f]{32}', nonce)):
+            issues.add('invalid_or_reused_control')
+        nonces.add(nonce)
+        if c['mode'] == 'tunnel':
+            tunnel_markers[nonce.encode('ascii')] = nonce
 
     for iface in interfaces:
         files = iface.get('pcapng', [])
@@ -631,13 +703,16 @@ def analyze_run(manifest_path, review=None):
                     if not snapshots or min(abs(epoch(s['time']) - timestamp) for s in snapshots) > meta.get('max_snapshot_gap', 5):
                         issues.add('packet_inventory_gap')
                     peer = next((p for t, p in reversed(peers) if t <= timestamp), None)
-                    wg = bool(proto == 17 and peer and dst == peer['ip'] and dport == int(peer['port']) and data[8:12] == b'\x04\0\0\0' and len(data) >= 40)
                     process = owner(timestamp, proto, src, sport, dst, dport) if direction == 'out' else owner(timestamp, proto, dst, dport, src, sport)
+                    wg = bool(proto == 17 and peer and dst == peer['ip'] and dport == int(peer['port'])
+                              and process and image_name(process) == 'aurasplit.exe'
+                              and data[8:12] == b'\x04\0\0\0' and len(data) >= 40)
                     f = dict(id=len(flows), time=timestamp, if_index=iface['if_index'], kind=iface['kind'],
                              phase='unverified' if activation is None else 'baseline' if timestamp < activation else 'protected',
                              direction=direction, direction_basis='interface_address_inventory', pcapng_direction=packet['direction'],
                              src=src, dst=dst, sport=sport, dport=dport, proto=proto, process=process,
-                             wireguard_transport_candidate=wg, control_nonce=None)
+                             wireguard_transport_candidate=wg, udp_payload_size=len(data) - 8 if proto == 17 else None,
+                             control_nonce=None)
                     for c in controls:
                         if (proto == 17 and src == c['local_ip'] and sport == c['local_port'] and dst == c['remote_ip'] and dport == c['remote_port']
                                 and data[8:] == c['nonce'].encode('ascii') and epoch(c['started']) <= timestamp <= epoch(c['ended'])):
@@ -649,15 +724,22 @@ def analyze_run(manifest_path, review=None):
                         continue
                     if activation is None or timestamp < activation:
                         continue  # Retain baseline evidence; it is not a post-activation leak.
+                    # Source rewriting can change both IP and port. Cleartext
+                    # on a physical interface is evidence even if the original
+                    # control tuple or the sender's time window no longer matches.
+                    if proto == 17 and data[8:] in tunnel_markers:
+                        escaped_controls.add(tunnel_markers[data[8:]])
+                        leaks.append(f['id'])
+                        continue
                     related = (src, sport, dst, dport, proto) in named or review.get('flow_labels', {}).get(str(f['id'])) == 'discord'
                     if process and protected(process['exe'], inventory):
                         leaks.append(f['id'])
                     elif not process:
                         issues.add('unattributed_physical_flow')
-                    elif wg:
-                        continue  # Candidate only; explicit outer/receiver review still required.
                     elif related:
                         leaks.append(f['id'])
+                    elif wg:
+                        continue  # Candidate only; explicit outer/receiver review still required.
                     elif not f['control_nonce'] and review.get('flow_labels', {}).get(str(f['id'])) != 'unrelated':
                         issues.add('opaque_flow_requires_telemetry')
             except (OSError, ValueError, KeyError, struct.error):
@@ -665,24 +747,40 @@ def analyze_run(manifest_path, review=None):
         if not count:
             issues.add('empty_interface_capture')
 
-    for mode in ('direct', 'tunnel'):
-        valid = False
+    control_images = {'direct': set(), 'tunnel': set()}
+    for mode in control_images:
         for c in controls:
             if c['mode'] != mode:
+                continue
+            if activation is None or not activation <= epoch(c['started']) < epoch(c['ended']) <= epoch(meta['ended']):
+                issues.add('control_outside_protected_window')
                 continue
             matching = [f for f in flows if f['control_nonce'] == c['nonce'] and f['direction'] == 'out' and f['phase'] == 'protected']
             expected = 'physical' if mode == 'direct' else 'tun'
             observed = [f for f in matching if f['kind'] == expected and f['process'] and f['process']['pid'] == c['pid'] and f['process']['started'] == c['process_started'] and not protected(f['process']['exe'], inventory)]
-            if mode == 'tunnel' and any(f['kind'] == 'physical' for f in matching):
-                leaks.extend(f['id'] for f in matching if f['kind'] == 'physical')
-            outer = any(f['kind'] == 'physical' and f['direction'] == 'out' and f['wireguard_transport_candidate'] and epoch(c['started']) <= f['time'] <= epoch(c['ended']) for f in flows)
+            # A type-4 keepalive has 32 bytes of header and authentication
+            # overhead, with no inner packet. Even a non-empty data message
+            # must be large enough to carry this control's IP/UDP datagram.
+            ip_header = 20 if ipaddress.ip_address(c['local_ip']).version == 4 else 40
+            min_outer = 32 + ip_header + 8 + len(c['nonce'])
+            outer = any(f['kind'] == 'physical' and f['direction'] == 'out'
+                        and f['wireguard_transport_candidate'] and f['udp_payload_size'] >= min_outer
+                        and epoch(c['started']) <= f['time'] <= epoch(c['ended']) for f in flows)
             # Receiver telemetry binds the nonce to the remote observation; concurrent WG UDP alone cannot.
             receipt = review.get('tunnel_receipts', {}).get(c['nonce'], {})
-            correlation = receipt.get('received_via_tunnel') is True and bool(receipt.get('evidence'))
-            if observed and (mode == 'direct' or (outer and correlation and not any(f['kind'] == 'physical' for f in matching))):
-                valid = True
-        if not valid:
+            evidence = receipt.get('evidence')
+            correlation = (receipt.get('received_via_tunnel') is True
+                           and isinstance(evidence, str) and bool(evidence.strip()))
+            if observed and (mode == 'direct' or (outer and correlation and c['nonce'] not in escaped_controls)):
+                control_images[mode].update(image_name(f['process']) for f in observed)
+            else:
+                # A healthy baseline control cannot stand in for a declared
+                # recovery control that never appeared on the intended NIC.
+                issues.add(mode + '_positive_control_missing')
+        if not control_images[mode]:
             issues.add(mode + '_positive_control_missing')
+    if control_images['direct'] & control_images['tunnel']:
+        issues.add('control_executables_not_independent')
     # Quality gates take precedence; confirmed leak records are retained even on an incomplete run.
     return dict(scenario=meta.get('scenario'), result='INCONCLUSIVE' if issues else 'FAIL' if leaks else 'PASS',
                 scope='verified activation boundary through run end only', activation=activation,

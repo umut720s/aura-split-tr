@@ -8,13 +8,38 @@ import (
 	"time"
 
 	"aurasplit/internal/engine"
+	"aurasplit/internal/manifest"
 	"aurasplit/internal/oldflow"
 	"aurasplit/internal/service"
 )
 
 func protectionReady(ts tunnelState) bool {
 	p := ts.Protection
-	return ts.State == string(engine.StateTunnelStarted) && p != nil && p.Ready && p.Applied && p.Complete && !p.PendingEnrollment && !p.PendingPermitClosure && p.Permit && p.PermitComplete && p.OldFlowsComplete && p.Error == ""
+	return ts.State == string(engine.StateTunnelStarted) && p != nil && p.Apps > 0 && p.PermitApps > 0 && p.PermitApps <= p.Apps && p.Ready && p.Applied && p.Complete && !p.PendingEnrollment && !p.PendingPermitClosure && p.Permit && p.PermitComplete && p.OldFlowsComplete && p.Error == ""
+}
+
+// The service heartbeat can outlive a deleted filter or a recreated TUN.
+// A count alone cannot detect a substitution by a different application.
+func livePolicyReady(ts tunnelState) bool {
+	if !protectionReady(ts) {
+		return false
+	}
+	found, err := discoverDiscord()
+	eligible := 0
+	for _, app := range found {
+		if manifest.Accepts(app) {
+			eligible++
+		}
+	}
+	if err != nil || len(found) != ts.Protection.Apps || eligible != ts.Protection.PermitApps {
+		return false
+	}
+	luid, err := tunnelLUID(engine.TunInterfaceName)
+	if err != nil || luid == 0 {
+		return false
+	}
+	fw, ok := newPolicy().(interface{ VerifyTunnel([]string, uint64) error })
+	return ok && fw.VerifyTunnel(found, luid) == nil
 }
 
 var startupProcesses = func(entries []string) ([]oldflow.Process, error) {
@@ -24,13 +49,13 @@ var startupProcesses = func(entries []string) ([]oldflow.Process, error) {
 // finishProtectionStart waits for a fresh service-owned contract, not SCM RUNNING.
 // Only this interactive path may request consent to terminate Discord processes.
 func finishProtectionStart(timeout time.Duration) int {
-	fmt.Println("Eski IPv6 TCP/UDP akışları kalabilir. Sistem tepsisinden Discord'dan tamamen çıkın; kapı tamamlandıktan sonra yeniden açın.")
+	fmt.Println("Eski IPv6 TCP/UDP akışları kalabilir. Sistem tepsisinden Discord'dan tamamen çıkın; varsa özel tarayıcıyı da kapatın. Durumu kontrol ettikten sonra yeniden açın.")
 	manifest, err := discoverDiscord()
 	if err == nil && len(manifest) > 0 {
 		procs, perr := startupProcesses(manifest)
 		pending := perr != nil
 		for _, p := range procs {
-			pending = pending || oldflow.Matches(p.Image, manifest)
+			pending = pending || oldflow.CanCloseDiscord(p.Image, manifest)
 		}
 		if pending && !inputAllowed() {
 			inputGuidance()
@@ -46,9 +71,9 @@ func finishProtectionStart(timeout time.Duration) int {
 	for {
 		st, pid, err := service.StatusPID()
 		ts, rerr := readState()
-		if err == nil && st == service.StateRunning && rerr == nil && stateValid(ts, pid, time.Now(), processStartOf) && protectionReady(ts) {
+		if err == nil && st == service.StateRunning && rerr == nil && stateValid(ts, pid, time.Now(), processStartOf) && livePolicyReady(ts) {
 			fmt.Println("PROTECTION_READY: EVET — manifest politikası, readback, tünel izni ve eski akış kapısı tamamlandı.")
-			fmt.Println("Tarayıcı Discord ve DNS: en iyi çaba; kalıcı fail-closed yok. VPN bağlantısı ayrı probe sonucudur.")
+			fmt.Println("Normal tarayıcı ve sistem DNS koruması sınırlıdır. Özel tarayıcı için status çıktısında dedicated-browser kaydını kontrol edin. VPN bağlantısı ayrı probe sonucudur.")
 			return 0
 		}
 		if time.Now().After(deadline) {

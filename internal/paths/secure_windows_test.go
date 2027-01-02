@@ -50,6 +50,49 @@ func TestDACLTrust(t *testing.T) {
 	}
 }
 
+// The ACL that Windows gives Program Files, and the one a folder created in
+// it inherits. Both carry an inherit-only CREATOR OWNER entry, which only
+// the program-folder rule accepts.
+func TestProgramDirDACLTrust(t *testing.T) {
+	const ti = `S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464`
+	for _, tc := range []struct {
+		name, sddl string
+		want       bool
+	}{
+		{"Program Files", `D:PAI(A;OICIIO;GA;;;CO)(A;OICIIO;GA;;;SY)(A;;0x1301bf;;;SY)(A;OICIIO;GA;;;BA)(A;;0x1301bf;;;BA)(A;OICIIO;GXGR;;;BU)(A;;0x1200a9;;;BU)(A;CIIO;GA;;;` + ti + `)(A;;FA;;;` + ti + `)(A;;0x1200a9;;;AC)(A;OICIIO;GXGR;;;AC)`, true},
+		{"folder in Program Files", `D:AI(A;ID;FA;;;` + ti + `)(A;CIIOID;GA;;;` + ti + `)(A;ID;FA;;;SY)(A;OICIIOID;GA;;;SY)(A;ID;FA;;;BA)(A;OICIIOID;GA;;;BA)(A;ID;0x1200a9;;;BU)(A;OICIIOID;GXGR;;;BU)(A;OICIIOID;GA;;;CO)`, true},
+		{"CREATOR OWNER on the folder itself", `D:P(A;OICI;GA;;;CO)(A;OICI;FA;;;BA)`, false},
+		{"CREATOR OWNER twice, once on the folder itself", `D:P(A;OICIIO;GA;;;CO)(A;;GA;;;CO)(A;OICI;FA;;;BA)`, false},
+		{"CREATOR GROUP", `D:P(A;OICIIO;GA;;;CG)(A;OICI;FA;;;BA)`, false},
+		{"users may create files", `D:P(A;OICIIO;GA;;;CO)(A;OICI;FA;;;BA)(A;;0x2;;;BU)`, false},
+		{"users may change children", `D:P(A;OICIIO;GA;;;CO)(A;OICI;FA;;;BA)(A;OICIIO;GA;;;BU)`, false},
+	} {
+		sd, err := windows.SecurityDescriptorFromString(tc.sddl)
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if got, err := daclTrustedMask(dacl, isTrustedSID, writeMask, true); err != nil || got != tc.want {
+			t.Errorf("%s: program folder rule = %v, %v; want %v", tc.name, got, err, tc.want)
+		}
+		// The data directory and every file keep the strict rule.
+		if got, err := daclTrusted(dacl, isTrustedSID); err != nil || got {
+			t.Errorf("%s: strict rule = %v, %v; want false", tc.name, got, err)
+		}
+	}
+}
+
+// The real folder of this Windows installation; only its ACL is read.
+func TestProgramFilesIsTrusted(t *testing.T) {
+	dir := filepath.Dir(InstallDir())
+	if ok, err := IsTrustedProgramDir(dir); err != nil || !ok {
+		t.Errorf("%s: trusted = %v, %v", dir, ok, err)
+	}
+}
+
 func TestClassify(t *testing.T) {
 	for name, want := range map[string]childKind{
 		"profile.json":                          kindSecret,

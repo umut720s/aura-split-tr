@@ -182,7 +182,7 @@ func TestCanonicalPermitsRetainLegacyBlocks(t *testing.T) {
 		t.Fatal("unsafe permit survived failure")
 	}
 	p.permitErr = nil
-	g.complete = true
+	g.complete, g.admitted = true, true
 	h, err := g.TunnelUp(1)
 	if err != nil {
 		t.Fatal(err)

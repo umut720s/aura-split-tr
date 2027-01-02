@@ -5,15 +5,15 @@
 #   1. checks out an existing tag,
 #   2. builds aurasplit.exe and embedded-only auraclean.exe reproducibly
 #      (build.ps1 -Strict -NoMsi),
-#   3. Authenticode-signs the exe IF signing is configured (else skipped),
+#   3. Authenticode-signs both executables IF signing is configured (else skipped),
 #   4. builds the Windows Installer package AuraSplitTR-<version>-x64.msi
 #      with the pinned WiX 5.0.2 (build.ps1 -Strict -MsiOnly) around that
-#      exe, validates it (ICE), and signs the MSI IF signing is configured,
+#      pair, validates it (ICE), and signs the MSI IF signing is configured,
 #   5. packages a zip + SHA256SUMS.txt (exe, msi, zip),
 #   6. creates signed build provenance (actions/attest-build-provenance)
 #      for the exe, the msi and the zip,
 #   7. uploads them as workflow artifacts,
-#   8. optionally creates a DRAFT GitHub release.
+#   8. optionally creates a DRAFT GitHub release (unsigned: pre-release tags only).
 #
 # Nothing is ever published automatically: the release stays a draft until a
 # maintainer reviews it and clicks "Publish" by hand.
@@ -59,6 +59,8 @@ concurrency:
 jobs:
   build:
     runs-on: windows-latest
+    # Keep signing material in a protected, main-only environment with reviewers.
+    environment: ${{ vars.AURA_SIGNING_METHOD && 'release-signing' || 'unsigned-build' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -73,14 +75,30 @@ jobs:
       # Empty = unsigned build. Supported: "signtool-pfx" (see the signing
       # steps). Set as a repository/environment VARIABLE, not a secret.
       AURA_SIGNING_METHOD: ${{ vars.AURA_SIGNING_METHOD }}
+      SIGN_CERT_SHA256: ${{ vars.SIGN_CERT_SHA256 }}
+      SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
     outputs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - name: Validate tag input
         id: ver
+        env:
+          REQUEST_DRAFT: ${{ inputs.create_draft_release }}
         run: |
           if ($env:TAG -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$') {
             throw "Tag must look like v1.2.3 or v1.2.3-beta: '$env:TAG'"
+          }
+          if ($env:AURA_SIGNING_METHOD) {
+            if ($env:AURA_SIGNING_METHOD -cne 'signtool-pfx' -or $env:GITHUB_REF -ne 'refs/heads/main' -or
+                $env:SIGN_CERT_SHA256 -notmatch '^[0-9a-fA-F]{64}$' -or -not $env:SIGN_TIMESTAMP_URL) {
+              throw 'Signing requires a supported method, main dispatch, certificate pin and timestamp server.'
+            }
+          } elseif ($env:REQUEST_DRAFT -eq 'true') {
+            # The betas are unsigned and say so. A final version must be signed.
+            if ($env:TAG -notmatch '-') {
+              throw 'Without signing only a pre-release tag such as v1.2.3-beta can become a release draft.'
+            }
+            Write-Host '::warning::The draft will contain UNSIGNED files. Say so in the release notes.'
           }
           "version=$($env:TAG.Substring(1))" >> $env:GITHUB_OUTPUT
 
@@ -90,6 +108,14 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
+      - name: Require reviewed main commit for signing
+        if: ${{ vars.AURA_SIGNING_METHOD != '' }}
+        run: |
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0 -or $commit -ne $env:GITHUB_SHA) {
+            throw 'The release tag must resolve to the main commit selected at dispatch.'
+          }
+
       - name: Set up Go (version from go.mod)
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -98,6 +124,12 @@ jobs:
 
       - name: Verify module checksums
         run: go mod verify
+
+      - name: Check release dependencies for known reachable vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -tags with_gvisor,with_wireguard,with_external_windivert ./...
+
+      - name: Test leak evidence handling
+        run: python -I -B ./tools/leaktest/test_analyze.py
 
       - name: Test
         run: go test -count=1 -tags with_gvisor,with_wireguard,with_external_windivert ./...
@@ -128,13 +160,19 @@ jobs:
       # Pin any such action to a full commit SHA. Never sign with a test or
       # self-signed certificate and never claim a signature that is absent.
       # ---------------------------------------------------------------
-      - name: Sign exe (Authenticode, optional)
+      - name: Sign application (Authenticode)
         if: ${{ vars.AURA_SIGNING_METHOD == 'signtool-pfx' }}
         env:
           SIGN_CERT_PFX_BASE64: ${{ secrets.SIGN_CERT_PFX_BASE64 }}
           SIGN_CERT_PASSWORD: ${{ secrets.SIGN_CERT_PASSWORD }}
-          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
         run: ./.github/scripts/sign.ps1 -Path dist/aurasplit.exe -Description "AURA Split TR"
+
+      - name: Sign embedded cleanup helper
+        if: ${{ vars.AURA_SIGNING_METHOD == 'signtool-pfx' }}
+        env:
+          SIGN_CERT_PFX_BASE64: ${{ secrets.SIGN_CERT_PFX_BASE64 }}
+          SIGN_CERT_PASSWORD: ${{ secrets.SIGN_CERT_PASSWORD }}
+        run: ./.github/scripts/sign.ps1 -Path dist/auraclean.exe -Description "AURA Split TR Cleanup"
 
       - name: Build MSI (WiX 5.0.2) around the exe
         run: ./build.ps1 -Version "${{ steps.ver.outputs.version }}" -Strict -MsiOnly
@@ -144,15 +182,16 @@ jobs:
         env:
           SIGN_CERT_PFX_BASE64: ${{ secrets.SIGN_CERT_PFX_BASE64 }}
           SIGN_CERT_PASSWORD: ${{ secrets.SIGN_CERT_PASSWORD }}
-          SIGN_TIMESTAMP_URL: ${{ vars.SIGN_TIMESTAMP_URL }}
         run: ./.github/scripts/sign.ps1 -Path "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi" -Description "AURA Split TR"
 
       - name: Signing status
         run: |
+          $msi = "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi"
           if ($env:AURA_SIGNING_METHOD) {
-            Get-AuthenticodeSignature dist/aurasplit.exe, "dist/AuraSplitTR-${{ steps.ver.outputs.version }}-x64.msi" | Format-Table Status, Path -AutoSize
+            ./.github/scripts/verify-msi.ps1 -Msi $msi -FinalizeSigned
           } else {
-            Write-Host "::warning::Authenticode signing is not configured (vars.AURA_SIGNING_METHOD is empty): the exe and the msi are UNSIGNED."
+            ./tools/ci/check-signatures.ps1 -Msi $msi
+            Write-Host "::warning::Unsigned test artifacts only. Both AURA executables and the MSI are UNSIGNED."
           }
 
       - name: Package
@@ -213,6 +252,12 @@ jobs:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
+          # Detect a tag moved or removed since the reviewed checkout.
+          current=$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "Refusing draft because the release tag changed." >&2
+            exit 1
+          fi
           # --draft: the release is invisible to the public until a maintainer
           # publishes it manually. --verify-tag: never create a new tag here.
           gh release create "$TAG" out/* \

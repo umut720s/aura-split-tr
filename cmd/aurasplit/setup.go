@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"aurasplit/internal/engine"
@@ -113,13 +112,16 @@ func runSetup() int {
 ==============================================================
 
 Bu araç keşfedilen Discord programları için kalıcı engeller ve
-WireGuard tünel izni kurar. Tarayıcı Discord ve DNS en iyi çabadır;
-bu sınıflar için kalıcı fail-closed güvencesi yoktur.
+WireGuard tünel izni kurar. Normal tarayıcı ve sistem DNS sorguları
+doğrudan çıkabilir. Sahibi belirlenemeyen TCP/UDP bağlantıları
+(WSL2 dahil) tünele gidebilir veya engellenebilir. Özel tarayıcı
+dizini kullanılıyorsa o kurulumun tüm sekmeleri etkilenir.
 
 Yapılandırmadan sonra arka planda, pencere açmadan bir Windows
 hizmeti olarak çalışır ve bilgisayar açılınca kendiliğinden başlar.
-Hiçbir veri toplanmaz; anahtarlar yalnızca bu bilgisayarda,
-yalnızca yöneticilerin okuyabildiği bir dosyada saklanır.
+Telemetri yoktur. Sağlayıcı kaydı ve bağlantı denetimleri ağ
+istekleri gönderir. Yerel hata günlüklerinde hedef adları görünebilir.
+Özel anahtarı içeren profili SYSTEM ve yöneticiler okuyabilir.
 
 `, version)
 
@@ -137,7 +139,7 @@ yalnızca yöneticilerin okuyabildiği bir dosyada saklanır.
 	}
 
 	fmt.Println()
-	fmt.Println("Not: Tarayıcı Discord ve DNS yalnızca en iyi çabayla yönlendirilir; kalıcı fail-closed değildir.")
+	fmt.Println("Not: Normal tarayıcı ve sistem DNS sorguları yalnızca en iyi çabayla yönlendirilir; kalıcı fail-closed değildir.")
 
 	// TunnelBrowserDiscord is kept in the profile for compatibility; the
 	// engine now always tunnels the Discord domains from every process.
@@ -217,9 +219,9 @@ yalnızca yöneticilerin okuyabildiği bir dosyada saklanır.
 	// complete discovery may remove existing rules.
 	switch n, err := applyPolicyOnce(); {
 	case err == nil:
-		fmt.Printf("- Discord engelleme kuralları uygulandı (%d Discord programı bulundu)\n", n)
+		fmt.Printf("- Discord engelleme kuralları uygulandı (%d program yolu)\n", n)
 	case errors.Is(err, wfp.ErrIncomplete):
-		fmt.Printf("- UYARI: Discord engelleme kuralları EKSİK uygulandı (%d program korunuyor; hiçbir kural silinmedi; hizmet yeniden deneyecek): %v\n", n, err)
+		fmt.Printf("- UYARI: Discord engelleme kuralları EKSİK uygulandı (%d kayıt bildirildi, hizmet yeniden deneyecek): %v\n", n, err)
 	default:
 		fmt.Println("- UYARI: Discord engelleme kuralları (WFP) şimdi uygulanamadı; hizmet yeniden deneyecek:", err)
 	}
@@ -256,7 +258,7 @@ yalnızca yöneticilerin okuyabildiği bir dosyada saklanır.
 - Bilgisayar her açıldığında otomatik başlar.
 - Manifest yolları için dört ALE katmanı, tünel izni ve eski akış
   kapısı tamamlandı. Paket izolasyonu canlı ölçülmedi.
-  Tarayıcı Discord ve DNS: en iyi çaba; kalıcı fail-closed yok.
+  Normal tarayıcı ve sistem DNS sorguları: en iyi çaba; kalıcı fail-closed yok.
   Doğrudan bağlantıya dönmek için:  "%[1]s" disable
   Acil durumda kuralları kaldırmak:  "%[1]s" recover
 - ÖNEMLİ: Discord'u tamamen kapatıp yeniden açın.
@@ -367,8 +369,9 @@ func setupWARP() (profile.WireGuard, bool) {
 Cloudflare WARP
 ---------------
 Bu seçenek Cloudflare'in ücretsiz WARP hizmetini kullanır.
-Bu bilgisayarda yeni bir anahtar çifti üretilir; Cloudflare'e
-yalnızca AÇIK anahtar gönderilir, özel anahtar bilgisayardan çıkmaz.
+Anahtar çifti bu bilgisayarda üretilir. Kayıtta açık anahtar, rastgele
+seri numarası, kabul zamanı ve sabit PC / en_US değerleri Cloudflare'e
+gönderilir. Özel anahtar gönderilmez.
 Devam etmek için Cloudflare'in kullanım koşullarını kabul etmeniz gerekir:
   %s
 
@@ -501,12 +504,5 @@ func preflight() error {
 	return nil
 }
 
-// isNotInstalled is a best-effort check used for friendlier messages.
-func isNotInstalled(err error) bool {
-	if err == nil {
-		return false
-	}
-	s := strings.ToLower(err.Error())
-	return strings.Contains(s, "does not exist") || strings.Contains(s, "not installed") ||
-		strings.Contains(s, "kurulu değil") || strings.Contains(s, "1060")
-}
+// Only typed SCM absence can bypass a stop or rollback check.
+func isNotInstalled(err error) bool { return errors.Is(err, service.ErrNotInstalled) }

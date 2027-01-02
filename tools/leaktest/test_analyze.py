@@ -13,6 +13,9 @@ from pathlib import Path
 spec = importlib.util.spec_from_file_location('leak_analyze', Path(__file__).with_name('analyze.py'))
 a = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(a)
+receiver_spec = importlib.util.spec_from_file_location('leak_receiver', Path(__file__).with_name('receiver.py'))
+receiver = importlib.util.module_from_spec(receiver_spec)
+receiver_spec.loader.exec_module(receiver)
 LOCAL = '192.0.2.10'
 REMOTE = '198.51.100.9'
 META = {'local_ips': [LOCAL], 'wireguard_endpoint': {'ip': REMOTE, 'port': 51820}}
@@ -274,14 +277,16 @@ class EvidenceTests(unittest.TestCase):
         self.tun = '172.19.0.1'
         self.peer = '203.0.113.8'
         self.p = dict(pid=101, exe=r'C:\Test\control.exe', started=900)
-        self.controls = [dict(mode=mode, nonce='AURA-P0B-' + mode, pid=101, process_started=900,
+        tunneled = dict(pid=102, exe=r'C:\Test\tunnel-control.exe', started=900)
+        self.controls = [dict(mode=mode, nonce='AURA-P0B-' + marker * 32, pid=pid, process_started=900,
                               local_ip=ip, local_port=50000, remote_ip=remote, remote_port=9000,
                               started=999, ended=1002)
-                         for mode, ip, remote in [('direct', LOCAL, REMOTE), ('tunnel', self.tun, '198.51.100.20')]]
-        sockets = [dict(proto=17, pid=101, local_ip=c['local_ip'], local_port=50000) for c in self.controls]
+                         for mode, ip, remote, pid, marker in [('direct', LOCAL, REMOTE, 101, 'd'),
+                                                              ('tunnel', self.tun, '198.51.100.20', 102, 'a')]]
+        sockets = [dict(proto=17, pid=c['pid'], local_ip=c['local_ip'], local_port=50000) for c in self.controls]
         sockets.append(dict(proto=17, pid=303, local_ip=LOCAL, local_port=50001))
         engine = dict(pid=303, exe=r'C:\Test\aurasplit.exe', started=800)
-        self.snapshots = [dict(time=t, active_physical=[1], processes=[self.p, engine], sockets=sockets,
+        self.snapshots = [dict(time=t, active_physical=[1], processes=[self.p, engine, tunneled], sockets=list(sockets),
                                peer=dict(ip=self.peer, port=51820)) for t in (999, 1001)]
         self.meta = dict(activation=dict(time=999, source='capture_operator_confirmation', policy_applied=True, tunnel_up=True), executable_manifest=a.EXECUTABLE_MANIFEST, scenario='L1', started=998, ended=1003, capture_complete=True, max_snapshot_gap=5,
                          interfaces=[dict(if_index=i, component_id=i, kind=kind, local_ips=[ip],
@@ -289,9 +294,9 @@ class EvidenceTests(unittest.TestCase):
                                      for i, kind, ip in [(1, 'physical', LOCAL), (2, 'tun', self.tun)]])
         self.review = {k: True for k in ('loss_checked', 'coverage_checked', 'scenario_stimulus_observed',
                                          'encrypted_metadata_checked', 'outer_correlation_checked')}
-        self.review.update(capture_loss=False, tunnel_receipts={'AURA-P0B-tunnel': dict(received_via_tunnel=True, evidence='receiver log: nonce via VPN exit')})
+        self.review.update(capture_loss=False, tunnel_receipts={self.controls[1]['nonce']: dict(received_via_tunnel=True, evidence='receiver log: nonce via VPN exit')})
         direct = eth(udp(self.controls[0]['nonce'].encode(), dport=9000))
-        outer = eth(udp(b'\x04\0\0\0' + b'X' * 64, sport=50001, dport=51820), dst=self.peer)
+        outer = eth(udp(b'\x04\0\0\0' + b'X' * 108, sport=50001, dport=51820), dst=self.peer)
         tunnel = eth(udp(self.controls[1]['nonce'].encode(), dport=9000), src=self.tun, dst='198.51.100.20')
         self.frames = {'physical': [direct, outer], 'tun': [tunnel]}
         for kind in self.frames:
@@ -302,7 +307,10 @@ class EvidenceTests(unittest.TestCase):
         for name, records in [('snapshots', self.snapshots), ('controls', self.controls)]:
             (self.root / (name + '.jsonl')).write_text('\n'.join(json.dumps(r) for r in records))
         for kind, frames in self.frames.items():
-            (self.root / (kind + '.pcapng')).write_bytes(pcapng(frames, timestamp=1000000000))
+            # A frame is at second 1000 unless it is given as (second, frame).
+            raw = pcapng([f for f in frames if not isinstance(f, tuple)], timestamp=1000000000)
+            raw += b''.join(pcapng([f[1]], timestamp=round(f[0] * 1e6)) for f in frames if isinstance(f, tuple))
+            (self.root / (kind + '.pcapng')).write_bytes(raw)
         return a.analyze_run(self.manifest, self.review)
 
     def assert_inconclusive(self, issue):
@@ -367,7 +375,8 @@ class EvidenceTests(unittest.TestCase):
     def test_executable_manifest_parity(self):
         for root in a.EXECUTABLE_MANIFEST['roots']:
             base = 'C:/Users/fixture/AppData/Local/' + root + '/'
-            for tail in ('Update.exe', 'app-1/Discord.exe', 'app-1/audio_effects_helper.exe', 'DiscordPTBSetup.exe'):
+            for tail in ('Update.exe', 'app-1/Discord.exe', 'app-1/audio_effects_helper.exe', 'DiscordPTBSetup.exe',
+                         'updater_bootstrap.exe', 'phoenix-2.0.1/Discord.exe', 'phoenix-2.0.1/discord_media.exe'):
                 self.assertTrue(a.protected(base + tail))
             self.assertFalse(a.protected(base + 'utility.exe'))
         self.assertFalse(a.protected('C:/Users/fixture/AppData/Local/DiscordCustom/app-1/audio_effects_helper.exe'))
@@ -414,6 +423,24 @@ class EvidenceTests(unittest.TestCase):
             self.assertEqual(result['result'], 'INCONCLUSIVE')
             self.assertIn('capture_parse_error_or_drops', result['issues'])
 
+    def test_duplicate_statistics_cannot_erase_drops(self):
+        self.run_fixture()
+        path = self.root / 'physical.pcapng'
+        stats = struct.pack('<III', 0, 0, 1000000000)
+        stats += struct.pack('<HHQHHQHH', 5, 8, 1, 5, 8, 0, 0, 0)
+        path.write_bytes(path.read_bytes() + block(5, stats))
+        result = a.analyze_run(self.manifest, self.review)
+        self.assertEqual(result['result'], 'INCONCLUSIVE')
+        self.assertIn('capture_parse_error_or_drops', result['issues'])
+
+    def test_malformed_dns_cannot_be_silently_labelled_unrelated(self):
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        self.frames['physical'].append(eth(udp(b'short')))
+        self.assert_inconclusive('protocol_parse_gap')
+        self.frames['physical'][-1] = eth(udp(struct.pack('!HHHHHH', 1, 0, 1025, 0, 0, 0)
+                                                + b'\0\0\x01\0\x01' * 1025))
+        self.assert_inconclusive('protocol_parse_gap')
+
     def test_missing_interface(self):
         self.snapshots[1]['active_physical'].append(3)
         self.assert_inconclusive('physical_interface_not_captured')
@@ -456,8 +483,172 @@ class EvidenceTests(unittest.TestCase):
         self.assert_inconclusive('tunnel_positive_control_missing')
 
     def test_handshake_not_data_control(self):
-        self.frames['physical'][1] = eth(udp(b'\x01\0\0\0' + b'X' * 64, dport=51820), dst=self.peer)
+        self.frames['physical'][1] = eth(udp(b'\x01\0\0\0' + b'X' * 144, sport=50001, dport=51820), dst=self.peer)
         self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_keepalive_or_undersized_data_cannot_cover_nonce(self):
+        for size in (32, 48, 96):
+            data = b'\x04\0\0\0' + b'X' * (size - 4)
+            self.frames['physical'][1] = eth(udp(data, sport=50001, dport=51820), dst=self.peer)
+            self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_non_engine_packet_to_peer_cannot_cover_nonce(self):
+        self.snapshots[0]['processes'][1]['exe'] = r'C:\Test\other.exe'
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_explicit_leak_label_precedes_outer_candidate(self):
+        self.review['flow_labels'] = {'1': 'discord'}
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'FAIL', result)
+        self.assertIn(1, result['leaks'])
+
+    def test_translated_plaintext_nonce_cannot_be_labelled_unrelated(self):
+        c = self.controls[1]
+        self.frames['physical'].append(eth(udp(c['nonce'].encode(), sport=50001, dport=9000),
+                                           src=LOCAL, dst=c['remote_ip']))
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        result = self.assert_inconclusive('tunnel_positive_control_missing')
+        self.assertIn(2, result['leaks'])
+
+    def test_mixed_exit_receipts_never_pass_in_either_order(self):
+        nonce = self.controls[1]['nonce']
+        records = [dict(nonce=nonce, source=src) for src in (REMOTE, self.peer)]
+        for ordered in (records, records[::-1]):
+            receipts = receiver.tunnel_receipts(ordered, self.peer)
+            self.assertIs(receipts[nonce]['received_via_tunnel'], False)
+            self.review['tunnel_receipts'] = receipts
+            self.assert_inconclusive('tunnel_positive_control_missing')
+        self.review['tunnel_receipts'] = receiver.tunnel_receipts([records[1]] * 2, self.peer)
+        self.assertEqual(self.run_fixture()['result'], 'PASS')
+
+    def test_controls_must_use_distinct_executables_and_unique_nonces(self):
+        self.snapshots[0]['processes'][2]['exe'] = self.p['exe'].upper()
+        self.assert_inconclusive('control_executables_not_independent')
+        self.controls[1]['nonce'] = self.controls[0]['nonce']
+        self.assert_inconclusive('invalid_or_reused_control')
+
+    def test_controls_must_be_entirely_after_activation(self):
+        self.controls[1]['started'] = 998
+        self.assert_inconclusive('control_outside_protected_window')
+
+    def test_valid_first_control_cannot_hide_missing_recovery_control(self):
+        self.controls.append(dict(self.controls[1], nonce='AURA-P0B-' + 'e' * 32, started=1001))
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_empty_receipt_reference_is_not_evidence(self):
+        self.review['tunnel_receipts'][self.controls[1]['nonce']]['evidence'] = '   '
+        self.assert_inconclusive('tunnel_positive_control_missing')
+
+    def test_quality_flags_require_boolean_proof(self):
+        self.meta['capture_complete'] = 'false'
+        self.assert_inconclusive('incomplete_capture')
+        self.meta['capture_complete'] = True
+        self.review['capture_loss'] = None
+        self.assert_inconclusive('capture_loss_or_unknown')
+
+    def test_unreadable_wildcard_socket_never_resolves_to_known_owner(self):
+        self.snapshots[0]['sockets'].append(dict(proto=17, pid=404, local_ip='0.0.0.0', local_port=50000))
+        self.assert_inconclusive('unattributed_physical_flow')
+
+    def closing_tcp(self, exe, closed):
+        """One TCP packet whose connection is open in the first sample; `closed` is its second row."""
+        self.snapshots[0]['processes'] = self.snapshots[0]['processes'] + [dict(pid=500, exe=exe, started=800)]
+        for snapshot in self.snapshots:
+            snapshot['processes'] = snapshot['processes'] + [dict(pid=0, exe=None, started=None)]
+        row = dict(proto=6, local_ip=LOCAL, local_port=51000, remote_ip=REMOTE, remote_port=443)
+        self.snapshots[0]['sockets'].append(dict(row, pid=500, state='Established'))
+        self.snapshots[1]['sockets'].append(dict(row, **closed))
+        self.frames['physical'].append(eth(tcp(b'x', sport=51000), proto=6))
+
+    def test_closed_connection_keeps_its_owner(self):
+        # Windows lists a closed connection in TIME_WAIT under PID 0.
+        self.closing_tcp(r'C:\Test\browser.exe', dict(pid=0, state='TimeWait'))
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_closed_discord_connection_is_still_a_leak(self):
+        self.closing_tcp(r'C:\Users\u\AppData\Local\Discord\app-1.0.1\Discord.exe', dict(pid=0, state='TimeWait'))
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'FAIL', result)
+        self.assertIn(2, result['leaks'])
+
+    def test_only_time_wait_is_exempt_from_hidden_ownership(self):
+        for closed in (dict(pid=0, state='Established'), dict(pid=404, state='TimeWait')):
+            with self.subTest(closed):
+                self.setUp()
+                self.closing_tcp(r'C:\Test\browser.exe', closed)
+                self.review['flow_labels'] = {'2': 'unrelated'}
+                self.assert_inconclusive('unattributed_physical_flow')
+
+    def test_time_wait_alone_names_no_owner(self):
+        self.closing_tcp(r'C:\Test\browser.exe', dict(pid=0, state='TimeWait'))
+        del self.snapshots[0]['sockets'][-1]
+        self.review['flow_labels'] = {'2': 'unrelated'}
+        self.assert_inconclusive('unattributed_physical_flow')
+
+    def connection(self, *rows):
+        """A browser's TCP connection: `rows` are its socket rows in the two samples (None: absent)."""
+        self.snapshots[0]['processes'] = self.snapshots[0]['processes'] + [dict(pid=500, exe=r'C:\Test\browser.exe', started=800)]
+        self.snapshots[1]['processes'] = list(self.snapshots[0]['processes'])
+        for snapshot, row in zip(self.snapshots, rows):
+            if row:
+                snapshot['sockets'].append(dict(row, proto=6, local_ip=LOCAL, local_port=51000, remote_ip=REMOTE, remote_port=443))
+
+    def packets_at(self, *packets):
+        """(second, TCP sequence number or None for data) of packets on that connection, all labelled unrelated."""
+        for at, syn in packets:
+            segment = tcp(b'x', sport=51000) if syn is None else tcp(b'', sport=51000, seq=syn, flags=2)
+            self.frames['physical'].append((at, eth(segment, proto=6)))
+        self.review['flow_labels'] = {str(2 + i): 'unrelated' for i in range(len(packets))}
+
+    OPEN = dict(pid=500, state='Established')
+    CLOSED = dict(pid=0, state='TimeWait')
+
+    def test_reused_port_is_not_attributed_to_the_previous_owner(self):
+        # Another process opens and closes a connection on the same addresses and ports between two
+        # samples. After a reset not even a TIME_WAIT row remains.
+        for last in (self.CLOSED, None):
+            with self.subTest(last):
+                self.setUp()
+                self.connection(self.OPEN, last)
+                self.packets_at((999.5, None), (1000.2, 999), (1000.4, None))
+                result = self.assert_inconclusive('unattributed_physical_flow')
+                owners = [f['process'] and f['process']['exe'] for f in result['flows'][2:5]]
+                self.assertEqual(owners, [r'C:\Test\browser.exe', None, None])
+
+    def test_new_connection_in_another_segment_is_seen(self):
+        self.connection(self.OPEN, self.CLOSED)
+        self.packets_at((1000.4, None))
+        self.meta['interfaces'][0]['pcapng'].append('physical-2.pcapng')
+        self.frames['physical-2'] = [(1000.2, eth(tcp(b'', sport=51000, seq=999, flags=2), proto=6))]
+        self.review['flow_labels']['3'] = 'unrelated'
+        result = self.assert_inconclusive('unattributed_physical_flow')
+        self.assertIsNone(result['flows'][2]['process'])
+
+    def test_own_handshake_and_its_retransmission_keep_the_owner(self):
+        self.connection(None, self.OPEN)
+        self.packets_at((999.8, 7), (1000.1, 7), (1000.3, None))
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_sockets_are_dated_by_their_own_query(self):
+        # The sample starts before the connection, its socket query runs after the handshake.
+        self.connection(self.OPEN, self.CLOSED)
+        self.packets_at((999.6, 7), (1000.3, None))
+        self.assert_inconclusive('unattributed_physical_flow')
+        self.snapshots[0]['sockets_time'] = 999.9
+        result = self.run_fixture()
+        self.assertEqual(result['result'], 'PASS', result)
+
+    def test_connection_that_starts_during_the_socket_query_is_ambiguous(self):
+        # The query runs for a second. The browser takes over the addresses and ports in that time,
+        # so its row must not explain the packet that an unseen process sent just before.
+        self.connection(self.OPEN, self.CLOSED)
+        self.snapshots[0].update(sockets_time=999.5, sockets_until=1000.3)
+        self.packets_at((999.7, None), (1000, 999))
+        result = self.assert_inconclusive('unattributed_physical_flow')
+        self.assertIsNone(result['flows'][2]['process'])
 
     def test_peer_endpoint_change(self):
         self.snapshots[0]['peer']['ip'] = '203.0.113.99'
@@ -474,8 +665,8 @@ class EvidenceTests(unittest.TestCase):
         self.assertTrue(result['leaks'])
 
     def test_pid_reuse_or_shared_udp_port_is_unknown(self):
-        self.snapshots[0]['processes'].append(dict(pid=102, exe='other.exe', started=910))
-        self.snapshots[0]['sockets'].append(dict(proto=17, pid=102, local_ip='0.0.0.0', local_port=50000))
+        self.snapshots[0]['processes'].append(dict(pid=103, exe='other.exe', started=910))
+        self.snapshots[0]['sockets'].append(dict(proto=17, pid=103, local_ip='0.0.0.0', local_port=50000))
         self.assert_inconclusive('unattributed_physical_flow')
 
     def test_opaque_flow_requires_telemetry(self):

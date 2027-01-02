@@ -44,7 +44,10 @@ const (
 	fwpmFilterFlagPersistent = 0x00000001
 	// FWPM_FILTER_FLAG_DISABLED (fwpmtypes.h, Windows 7+): BFE reports the
 	// filter as disabled; it enforces nothing.
-	fwpmFilterFlagDisabled     = 0x00000020
+	fwpmFilterFlagDisabled = 0x00000020
+	// FWPM_FILTER_FLAG_INDEXED is BFE's runtime lookup optimization,
+	// not part of the enforcement policy (fwpmtypes.idl).
+	fwpmFilterFlagIndexed      = 0x00000040
 	fwpmSublayerFlagPersistent = 0x00000001
 	fwpmProviderFlagPersistent = 0x00000001
 	fwpmSessionFlagDynamic     = 0x00000001

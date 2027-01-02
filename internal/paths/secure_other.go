@@ -116,6 +116,9 @@ func IsTrustedAppDir(path string) (bool, error) {
 	return fi.IsDir() && fi.Mode()&os.ModeSymlink == 0, nil
 }
 
+// IsTrustedProgramDir has no special meaning outside Windows.
+func IsTrustedProgramDir(path string) (bool, error) { return IsTrustedAppDir(path) }
+
 // IsTrustedFile reports whether path is a regular file not writable by
 // group or others.
 func IsTrustedFile(path string) (bool, error) {

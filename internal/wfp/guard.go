@@ -91,9 +91,12 @@ type Guard struct {
 	logf             func(level, msg string)
 	onChange         func(Status)
 
-	mu         sync.Mutex
-	applied    bool
-	complete   bool
+	mu       sync.Mutex
+	applied  bool
+	complete bool
+	// admitted: nothing in the last pass speaks against Discord's tunnel.
+	// Unlike complete it ignores problems of the opt-in browser.
+	admitted   bool
 	incomplete string
 	unresolved int
 	overBudget int
@@ -146,7 +149,13 @@ func (g *Guard) permitPathsLocked() []string {
 }
 
 func (g *Guard) permitCompleteLocked() bool {
-	return g.tunnel && g.luid != 0 && len(g.permits) == 1 && !g.permitDirty && !g.permitClosePending && containsAll(g.permits[0].Paths(), canonicalPaths(g.covered)) && containsAll(g.permits[0].Paths(), canonicalPaths(g.inventory))
+	return g.permitSettledLocked() && containsAll(g.permits[0].Paths(), canonicalPaths(g.inventory))
+}
+
+// permitSettledLocked: one session permits every covered executable. The
+// inventory can be larger (an untrusted browser, an unreadable file).
+func (g *Guard) permitSettledLocked() bool {
+	return g.tunnel && g.luid != 0 && len(g.permits) == 1 && !g.permitDirty && !g.permitClosePending && containsAll(g.permits[0].Paths(), canonicalPaths(g.covered))
 }
 
 // canonicalPaths bounds permits by the engine's manifest classification.
@@ -159,6 +168,53 @@ func canonicalPaths(paths []string) []string {
 		}
 	}
 	return normalizePaths(out)
+}
+
+// A retained browser block is never proof that the opt-in directory, ACLs
+// and resolver policy still pass discovery. Keep desktop permissions
+// independent of a browser outage, including during an add-only pass.
+func trustedBrowserSubset(paths, discovered []string, complete bool) []string {
+	trusted := make(map[string]bool)
+	if complete {
+		for _, path := range discovered {
+			trusted[strings.ToLower(path)] = true
+		}
+	}
+	out := make([]string, 0, len(paths))
+	for _, path := range paths {
+		if manifest.Class(path) != manifest.BrowserClass || trusted[strings.ToLower(path)] {
+			out = append(out, path)
+		}
+	}
+	return out
+}
+
+func withoutBrowser(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if manifest.Class(p) != manifest.BrowserClass {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// driftOnly drops a readback error that is no reason to close a permit. The
+// type is compared directly: an error joined with a second one is drift.
+func driftOnly(err error) error {
+	if _, ok := err.(*UnreadableError); ok {
+		return nil
+	}
+	return err
+}
+
+// discordError drops a readback error that only says that executables of
+// the opt-in browser could not be identified.
+func discordError(err error) error {
+	if unreadable, ok := err.(*UnreadableError); ok && len(withoutBrowser(unreadable.Paths)) == 0 {
+		return nil
+	}
+	return err
 }
 
 func (g *Guard) retireOldFlowsLocked() {
@@ -274,8 +330,8 @@ func intersectPaths(a, b []string) []string {
 }
 
 // syncPermitLocked makes the permits cover set. The new session is opened
-// before any old one is closed, and an old session is closed only when
-// the remaining sessions permit every path of it that is still in set: a
+// before any old one is closed. An old session is closed when it permits a
+// path outside set, or when the remaining sessions permit every path of it: a
 // partial replacement (an executable's app ID failed transiently) extends
 // coverage without retiring the old session, so a running Discord never
 // loses a working permit. At most MaxPermitSessions stay open; a new
@@ -296,11 +352,18 @@ func (g *Guard) syncPermitLocked(set []string) {
 		return
 	}
 	set = canonicalPaths(set)
-	// Close excess permissions before opening a replacement, even if the
-	// replacement fails. Persistent blocks remain in force.
+	// Excess permissions end in this pass, also if the replacement fails.
+	// A path outside the manifest must go first. Everything else (a deleted
+	// version, a browser that lost its trust) goes right after the
+	// replacement is open: closing first would cut a running Discord, and
+	// until then the permit is still bound to the tunnel interface.
+	excess := false
 	for _, p := range g.permits {
-		if !containsAll(set, p.Paths()) {
-			g.permitDirty = true
+		if containsAll(set, p.Paths()) {
+			continue
+		}
+		excess, g.permitDirty = true, true
+		if !equalPaths(p.Paths(), canonicalPaths(p.Paths())) {
 			if err := g.closePermitsLocked(); err != nil {
 				g.lastErr = "permit closure pending: " + err.Error()
 				return
@@ -316,6 +379,9 @@ func (g *Guard) syncPermitLocked(set []string) {
 		// Fail closed: the blocks stay; a new executable stays blocked
 		// until the retry succeeds.
 		g.permitDirty = true
+		if excess {
+			_ = g.closePermitsLocked()
+		}
 		if err == nil {
 			err = errors.New("no permit returned")
 		}
@@ -334,7 +400,7 @@ func (g *Guard) syncPermitLocked(set []string) {
 				others = append(others, q.Paths()...)
 			}
 		}
-		if containsAll(others, intersectPaths(keep[i].Paths(), set)) {
+		if !containsAll(set, keep[i].Paths()) || containsAll(others, intersectPaths(keep[i].Paths(), set)) {
 			if closeErr := keep[i].Close(); closeErr != nil {
 				g.permitClosePending = true
 				g.lastErr = "permit closure pending: " + closeErr.Error()
@@ -379,18 +445,28 @@ func (g *Guard) Reconcile() error {
 		g.oldFlowsComplete = false
 	}
 	g.inventory = want
-	g.complete = false
+	g.complete, g.admitted = false, false
 	mode := Authoritative
 	if derr != nil {
 		mode = AddOnly
-		g.log("WARN", "wfp: Discord discovery incomplete, adding only (no filter is removed): "+derr.Error())
+		g.log("WARN", "wfp: incomplete discovery, no persistent block will be pruned: "+derr.Error())
+	}
+	// Narrow a live permit before attempting any write. A later Apply
+	// failure cannot leave a previously trusted browser enabled.
+	if g.tunnel && len(g.permits) != 0 {
+		active := g.permitPathsLocked()
+		keep := trustedBrowserSubset(active, want, derr == nil)
+		if len(keep) != len(active) {
+			if err := driftOnly(VerifyPolicy(g.policy, keep)); err != nil {
+				g.revokeUnverifiedLocked()
+			} else {
+				g.syncPermitLocked(keep)
+			}
+		}
 	}
 
-	// Extend the permit before the block set grows (Firewall bounds the
-	// permit set by the policy budget).
-	if g.applied {
-		g.syncPermitLocked(append(append([]string(nil), want...), g.covered...))
-	}
+	// New paths must acquire a committed persistent block before a permit.
+	// A failed Apply cannot silently extend the existing dynamic session.
 	res, err := g.policy.Apply(want, mode)
 	var inc *IncompleteError
 	if err != nil && !errors.As(err, &inc) {
@@ -401,34 +477,63 @@ func (g *Guard) Reconcile() error {
 	}
 	g.applied = true
 	g.inventory = want
-	g.covered = res.Covered
+	g.covered = trustedBrowserSubset(res.Covered, want, derr == nil)
 	g.unresolved = len(res.Unresolved)
 	g.overBudget = len(res.OverBudget)
 	g.lastErr = ""
 	var reasons []string
-	if derr != nil {
-		reasons = append(reasons, "discovery: "+derr.Error())
+	admitted := true
+	// Every reason withholds readiness. Those that concern Discord also
+	// refuse a new tunnel; the opt-in browser alone does not.
+	note := func(discord bool, reason string) {
+		reasons = append(reasons, reason)
+		admitted = admitted && !discord
+	}
+	desktopErr, browserErr := derr, error(nil)
+	var split *DiscoveryError
+	if errors.As(derr, &split) {
+		desktopErr, browserErr = split.Desktop, split.Browser
+	}
+	if desktopErr != nil {
+		note(true, "discovery: "+desktopErr.Error())
+	}
+	if browserErr != nil {
+		note(false, "discovery: "+browserErr.Error())
 	}
 	if inc != nil && len(inc.Unresolved) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d executable(s) unresolved", len(inc.Unresolved)))
+		note(len(withoutBrowser(inc.Unresolved)) > 0, fmt.Sprintf("%d executable(s) unresolved", len(inc.Unresolved)))
 	}
 	if inc != nil && len(inc.OverBudget) > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
+		note(len(withoutBrowser(inc.OverBudget)) > 0, fmt.Sprintf("%d executable(s) over the policy budget (%d total, %d per profile)",
 			len(inc.OverBudget), MaxPolicyApps, MaxPolicyAppsPerProfile))
 	}
-	if err := VerifyPolicy(g.policy, normalizePaths(append(append([]string(nil), want...), res.Covered...))); err != nil {
-		reasons = append(reasons, "Kalıcı politikanın dört ALE katmanı okunamadı: "+err.Error())
+	all := normalizePaths(append(append([]string(nil), want...), g.covered...))
+	permitErr := VerifyPolicy(g.policy, all)
+	if permitErr != nil {
+		note(VerifyPolicy(g.policy, withoutBrowser(all)) != nil, "Kalıcı politikanın dört ALE katmanı okunamadı: "+permitErr.Error())
+		// An executable without coverage has no permit to lose. Only the
+		// rules of the covered ones decide about the running tunnel.
+		permitErr = driftOnly(VerifyPolicy(g.policy, g.covered))
 	}
 	if len(want) == 0 {
-		reasons = append(reasons, "Executable manifesti boş")
+		note(true, "Executable manifesti boş")
 	}
-	g.complete = len(reasons) == 0
+	if permitErr == nil {
+		// Only canonical covered paths receive permits; legacy blocks stay blocked.
+		g.syncPermitLocked(g.covered)
+		if err := g.verifyPermitLocked(); err != nil {
+			note(discordError(err) != nil, err.Error())
+			permitErr = driftOnly(err)
+		}
+	}
+	if permitErr != nil {
+		g.revokeUnverifiedLocked()
+	}
+	g.complete, g.admitted = len(reasons) == 0, admitted
 	if !g.complete {
 		g.retireOldFlowsLocked()
 	}
 	g.incomplete = strings.Join(reasons, "; ")
-	// Only canonical covered paths receive permits; legacy blocks stay blocked.
-	g.syncPermitLocked(g.covered)
 	if g.complete && g.CheckOldFlows != nil {
 		g.oldFlowsComplete, g.oldFlowsReason = g.CheckOldFlows(canonicalPaths(intersectPaths(want, g.covered)))
 	}
@@ -437,6 +542,31 @@ func (g *Guard) Reconcile() error {
 		return fmt.Errorf("%w: %s", ErrIncomplete, g.incomplete)
 	}
 	return nil
+}
+
+// A live Firewall can attest the dynamic filters, including the actual
+// interface LUID. A partial or split set already withholds readiness; what
+// it permits is checked all the same. A set whose closure is pending is not:
+// closing is the only remedy, and every pass already retries it.
+func (g *Guard) verifyPermitLocked() error {
+	f, ok := g.policy.(interface {
+		VerifyTunnel([]string, uint64) error
+		VerifyPermits([]string, uint64, int) error
+	})
+	if !ok || !g.tunnel || len(g.permits) == 0 || g.permitClosePending {
+		return nil
+	}
+	if g.permitSettledLocked() {
+		return f.VerifyTunnel(g.covered, g.luid)
+	}
+	return f.VerifyPermits(g.covered, g.luid, len(g.permits))
+}
+
+func (g *Guard) revokeUnverifiedLocked() {
+	g.permitDirty = true
+	if err := g.closePermitsLocked(); err != nil {
+		g.lastErr = "permit closure pending: " + err.Error()
+	}
 }
 
 type permitHandle struct {
@@ -451,8 +581,9 @@ func (h *permitHandle) Close() error {
 }
 
 // TunnelUp records that the tunnel runs on interface luid and opens the
-// dynamic permit for the blocked set. An incomplete or unapplied policy
-// rejects activation; the engine retries after Reconcile. A permit that
+// dynamic permit for the blocked set. A policy that is unapplied or
+// incomplete for Discord rejects activation (the opt-in browser alone does
+// not); the engine retries after Reconcile. A permit that
 // fails completely is returned as an error (the
 // engine then treats the tunnel start as failed and keeps Discord
 // blocked); a partial permit is kept and retried by Reconcile. Closing
@@ -464,10 +595,23 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !g.applied || !g.complete {
+	if !g.applied || !g.admitted {
 		g.lastErr = "Kalıcı politika ve dört ALE katmanı readback tamamlanmadı; yeniden deneniyor"
 		g.notifyLocked()
 		return nil, errors.New(g.lastErr)
+	}
+	// A previous successful reconcile does not prove the filters survived
+	// until this activation (e.g. BFE restart during a TUN rebuild).
+	if err := VerifyPolicy(g.policy, g.covered); err != nil {
+		g.complete = false
+		g.incomplete = err.Error()
+		g.retireOldFlowsLocked()
+		if err := discordError(err); err != nil {
+			g.admitted = false
+			g.revokeUnverifiedLocked()
+			g.notifyLocked()
+			return nil, err
+		}
 	}
 	if err := g.closePermitsLocked(); err != nil {
 		g.lastErr = err.Error()
@@ -493,6 +637,18 @@ func (g *Guard) TunnelUp(luid uint64) (io.Closer, error) {
 		}
 	}
 	g.tunnel, g.luid = true, luid
+	if err := g.verifyPermitLocked(); err != nil {
+		g.complete = false
+		g.incomplete = err.Error()
+		g.retireOldFlowsLocked()
+		if err := discordError(err); err != nil {
+			g.tunnel, g.luid = false, 0
+			g.admitted = false
+			g.revokeUnverifiedLocked()
+			g.notifyLocked()
+			return nil, err
+		}
+	}
 	g.notifyLocked()
 	return &permitHandle{g: g}, nil
 }

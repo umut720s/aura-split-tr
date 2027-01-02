@@ -12,9 +12,12 @@ import (
 )
 
 func TestProtectionReadyGates(t *testing.T) {
-	good := protectionState{Ready: true, Applied: true, Complete: true, Permit: true, PermitComplete: true, OldFlowsComplete: true}
+	good := protectionState{Apps: 1, PermitApps: 1, Ready: true, Applied: true, Complete: true, Permit: true, PermitComplete: true, OldFlowsComplete: true}
 	for _, mutate := range []func(*protectionState){
 		func(p *protectionState) { p.Ready = false }, func(p *protectionState) { p.Applied = false }, func(p *protectionState) { p.Complete = false }, func(p *protectionState) { p.Permit = false }, func(p *protectionState) { p.PermitComplete = false }, func(p *protectionState) { p.OldFlowsComplete = false }, func(p *protectionState) { p.Error = "failure" },
+		func(p *protectionState) { p.Apps = 0 },
+		func(p *protectionState) { p.PermitApps = 0 },
+		func(p *protectionState) { p.PermitApps = 2 },
 		func(p *protectionState) { p.PendingEnrollment = true },
 		func(p *protectionState) { p.PendingPermitClosure = true },
 	} {

@@ -2,18 +2,16 @@
 
 # AURA Split TR
 
-> **Deneysel Windows projesi · Genel kullanıma hazır değil.** AURA Split TR, masaüstü Discord trafiğini Proton VPN, Cloudflare WARP veya tek eşli WireGuard üzerinden yönlendirmeyi amaçlar. Diğer programlar normalde kendi bağlantılarını kullanır.
+> **Deneysel beta.** AURA Split TR, masaüstü Discord trafiğini Proton VPN, Cloudflare WARP veya tek eşli WireGuard üzerinden yönlendirmeyi amaçlar. Diğer programlar normalde kendi bağlantılarını kullanır.
 >
-> **Yayın durumu · 30 Aralık 2026** — Herkese açık tek paket [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Bilinen sızıntı riskleri nedeniyle hassas kullanım için önermiyoruz. v0.1.1-beta yayımlanmadı. Aşağıdaki özellikler kaynak ağacını anlatır. Eski MSI ve çalıştırılabilir dosyalar daha sonraki korumaları içermez.
->
-> **31 Aralık 2026 · Kaynak güncellemesi** — Go 1.26.12 ve güncellenen bağımlılıklar `main` dalında. [Taslak PR #1](https://github.com/umut720s/aura-split-tr/pull/1) sahibi belirlenemeyen bağlantıların doğrudan çıkmasını önleyen yönlendirme kuralları, WFP doğrulaması, DNS kısıtları ve Windows kurulum testleri ekliyor. İndirme paketleri değişmedi.
+> Son sürüm: [v0.1.2-beta](https://github.com/umut720s/aura-split-tr/releases) · [Sürüm notları](docs/RELEASE_NOTES_v0.1.2-beta.md). Bilinen sınırları aşağıda, kurmadan önce okuyun. v0.1.0-beta eskidi, bu korumaların çoğunu içermez.
 
-Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary) · [Yayımlanmamış sürüm notları](docs/RELEASE_NOTES_v0.1.1-beta.md)
+Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzerinde test edildi.** [English summary](#english-summary)
 
 ## Bilinen sınırlar
 
-- **Tarayıcı Discord ve DNS best-effort'tur; fail-closed değildir (P0-F/P0-G açık).** Hizmet dururken tarayıcı bağlantıları ve açık metin DNS sorguları doğrudan çıkabilir; çalışan hizmet de tüm alan adlarını/şifreli DNS'i kapsamaz.
-- **Engine süreç kimliğini kaybederse bir Discord akışı doğrudan yönlendirilebilir (P0-D açık).** Tünelin bağlı olması izolasyon kanıtı değildir.
+- **Normal tarayıcı ve sistem DNS kapsamı sınırlı (P0-F/P0-G açık).** Hizmet dururken tarayıcı bağlantıları ve açık metin DNS sorguları doğrudan çıkabilir; çalışan hizmet de tüm alan adlarını/şifreli DNS'i kapsamaz.
+- **Sahibi bulunamayan bağlantılar.** TUN'a ulaşan bu TCP/UDP akışları genel hedeflerde VPN'e gider veya engelleme kipinde reddedilir. Özel ağ ve CGNAT hedefleri iki kipte de reddedilir. İlgisiz programlar ve WSL2 etkilenebilir. Eski derlemede NAT kipindeki 200 WSL2 örneğinin tamamı sahipsizdi. Yeni sürümün bu etkisi henüz ölçülmedi.
 - **Yeni bir Discord sürümü enrollment tamamlanmadan bağlanabilir:** kısa bir yarış penceresi vardır. Yardımcılar ve kurucular yalnızca manifestteki bilinen yollar ve kapasite sınırları içinde kapsanır; özel/Downloads/diğer Temp yolları için kalıcı engelleme güvencesi yoktur.
 - **Koruma açılmadan önce kurulmuş bağlantılar kalabilir.** Etkinleştirdikten veya sağlayıcı değiştirdikten sonra Discord'u sistem tepsisinden tamamen kapatıp yeniden açın; yalnız pencereyi kapatmak yeterli değildir.
 - **Çoklu ağ adaptörü:** sağlık durumuna göre çıkış failover'ı eklendi, **canlı test edilmedi**. İki adaptör açıkken İnternet/DNS kesilirse `aurasplit.exe stop` veya `aurasplit.exe disable` çalıştırın. `stop` kayıtlı programların engellerini tutar; `disable` engelleri kaldırır ve Discord doğrudan bağlanabilir.
@@ -24,17 +22,15 @@ Windows hizmeti olarak arka planda çalışır. **Yalnızca Windows 11 x64 üzer
 
 Ayrıntılar: [ağ izolasyonu denetimi](docs/audits/network_isolation_audit.md), [iyileştirme planı — P0 progress](docs/audits/security_remediation_plan.md#p0-progress), [R3/R4 canlı kayıtları](docs/testing/phase3_live_results_2026-11-22.md), [çoklu adaptör analizi](docs/audits/r3_multinic_analysis.md). Deneysel yayın kararı bu açıkları veya planın güvenlik kabul kapısını kapatmaz.
 
-## Eski paketi izole test ortamında doğrulama
+## Kurulum
 
-Gerçek hesap veya özel anahtar kullanmayın. Bilinen sızıntılar nedeniyle ana bilgisayara kurulum önermiyoruz. Komutlar ve durum alanları kaynak sürümüne göre değişebilir.
-
-1. [GitHub Releases](https://github.com/umut720s/aura-split-tr/releases) üzerinden `AuraSplitTR-0.1.0-beta-x64.msi` ve aynı sürümün `SHA256SUMS.txt` dosyasını indirin.
+1. [GitHub Releases](https://github.com/umut720s/aura-split-tr/releases) üzerinden `AuraSplitTR-0.1.2-beta-x64.msi` ve aynı sürümün `SHA256SUMS.txt` dosyasını indirin.
 2. İndirme klasöründe PowerShell açın:
 
    ```powershell
-   (Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\AuraSplitTR-0.1.2-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
    Get-Content .\SHA256SUMS.txt
-   gh attestation verify .\AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
+   gh attestation verify .\AuraSplitTR-0.1.2-beta-x64.msi --repo umut720s/aura-split-tr
    ```
 
    Hash'i dosyanın ilgili satırıyla karşılaştırın; doğrulamalardan biri başarısızsa çalıştırmayın. Hash bütünlüğü, attestation derleme kaynağını denetler; bunlar güvenlik testi veya Authenticode imzası değildir. Ayrıntılar: [indirme doğrulaması](docs/BUILD.md#verifying-a-downloaded-release).
@@ -85,7 +81,7 @@ Telemetri yoktur. WARP kaydı Cloudflare'e açık anahtar ve kayıt bilgileri g�
 
 Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM erişimiyle, günlükler aynı klasörde yerelde tutulur. Hata günlükleri alan adı/IP içerebilir; paylaşmadan önce kişisel bilgileri ve gizli değerleri temizleyin. `.conf`, profil veya özel anahtar paylaşmayın.
 
-[Hata bildirimi](https://github.com/umut720s/aura-split-tr/issues) · [Özel güvenlik bildirimi](SECURITY.md) · [Mimari](ARCHITECTURE.md) · [Derleme](docs/BUILD.md) · [Katkı](CONTRIBUTING.md)
+[Hata bildirimi](https://github.com/umut720s/aura-split-tr/issues) · [Özel güvenlik bildirimi](SECURITY.md) · [Mimari](ARCHITECTURE.md) · [Derleme](docs/BUILD.md) · [İmzalama politikası](docs/BUILD.md#code-signing-policy) · [Katkı](CONTRIBUTING.md)
 
 **GPL-3.0-or-later · Copyright (C) 2026 AURA Split TR contributors**, olduğu gibi ve garantisiz sunulur. Yerel yasalara ve sağlayıcı koşullarına uyun. Discord, Proton, Cloudflare veya WireGuard ile bağlantılı/onaylı değildir. sing-box/sing-tun, wireguard-go, Wintun, wireguard-windows, wgcf/warp-plus, WiX ve go-winres projelerine teşekkürler. [LICENSE](LICENSE) · [NOTICE](NOTICE) · [Üçüncü taraf lisansları](THIRD_PARTY_LICENSES.md) · [Markalar](TRADEMARKS.md)
 
@@ -93,18 +89,16 @@ Profil `%ProgramData%\AuraSplitTR\profile.json` içinde Administrators/SYSTEM er
 
 ## English summary
 
-> **Experimental Windows project · Not ready for general use.** AURA Split TR aims to route desktop Discord through Proton VPN, Cloudflare WARP or a single-peer WireGuard tunnel. Other applications normally use the direct connection.
+> **Experimental beta.** AURA Split TR aims to route desktop Discord through Proton VPN, Cloudflare WARP or a single-peer WireGuard tunnel. Other applications normally use the direct connection.
 >
-> **Release status · 30 December 2026** — The only public package is [v0.1.0-beta](https://github.com/umut720s/aura-split-tr/releases/tag/v0.1.0-beta). Known leak risks make it unsuitable for sensitive use. v0.1.1-beta is unreleased. The following coverage describes the source tree. Older binaries lack subsequent protections.
->
-> **31 December 2026 · Source update** — The `main` branch uses Go 1.26.12 and updated dependencies. [Draft PR #1](https://github.com/umut720s/aura-split-tr/pull/1) changes how unidentified flows are routed and adds WFP readback, DNS restrictions and Windows installer tests. Downloads are unchanged.
+> Latest version: [v0.1.2-beta](https://github.com/umut720s/aura-split-tr/releases) · [Release notes](docs/RELEASE_NOTES_v0.1.2-beta.md). Read the known limitations before installing. v0.1.0-beta is outdated and lacks most of these protections.
 
-Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [Unreleased notes](docs/RELEASE_NOTES_v0.1.1-beta.md)
+Runs as a background Windows service. **Only Windows 11 x64 has been tested.**
 
 ### Known limitations
 
-- **Browser Discord and DNS are best-effort, not fail-closed (P0-F/P0-G open).** Browser connections and plaintext DNS can go direct while the service is stopped; running it does not cover every domain/encrypted-DNS path.
-- **Process-identity loss in the engine can route a Discord flow direct (P0-D open).** A connected tunnel does not prove isolation.
+- **Ordinary browsers and delegated DNS have limited coverage (P0-F/P0-G open).** Browser connections and plaintext DNS can go direct while the service is stopped; running it does not cover every domain/encrypted-DNS path.
+- **Unidentified connections.** Unidentified TCP/UDP flows reaching the TUN use the VPN for public destinations or are rejected in blocking mode. Protected and unknown private or CGNAT destinations are rejected in both modes. This may affect unrelated traffic. All 200 WSL2 NAT flows sampled on an earlier build were unidentified. The live effect of this version has not been measured.
 - **A brand-new Discord version can connect before enrollment:** a short race remains. Helpers/installers are covered only within known manifest paths and capacity bounds; custom, Downloads and other Temp paths have no persistent-block assurance.
 - **Connections opened before protection can remain direct.** Fully quit Discord from the tray and restart it after enabling protection or changing providers.
 - **Multi-NIC:** health-aware egress failover was added but **has NOT been tested live**. If Internet/DNS breaks with two adapters, run `aurasplit.exe stop` or `aurasplit.exe disable`. `stop` retains enrolled-program blocks; `disable` removes them and lets Discord connect directly.
@@ -115,16 +109,14 @@ Runs as a background Windows service. **Only Windows 11 x64 has been tested.** [
 
 See the [isolation audit](docs/audits/network_isolation_audit.md), [remediation plan / P0 progress](docs/audits/security_remediation_plan.md#p0-progress), [R3/R4 live results](docs/testing/phase3_live_results_2026-11-22.md) and [multi-NIC analysis](docs/audits/r3_multinic_analysis.md). Publishing an experimental beta does not close these findings or satisfy the plan's security acceptance gate.
 
-### Verifying the historical package in an isolated test environment
-
-Use a disposable test machine without real credentials. Commands and status fields can differ between releases.
+### Install and verify
 
 Download the MSI and matching `SHA256SUMS.txt` from [Releases](https://github.com/umut720s/aura-split-tr/releases). In the download folder:
 
 ```powershell
-(Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+(Get-FileHash .\AuraSplitTR-0.1.2-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
 Get-Content .\SHA256SUMS.txt
-gh attestation verify .\AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
+gh attestation verify .\AuraSplitTR-0.1.2-beta-x64.msi --repo umut720s/aura-split-tr
 ```
 
 Compare the hash with the matching entry. Do not run the file if either check fails. Hashes check integrity; attestation checks build provenance. Neither is an Authenticode signature or a security test. Verify any separately downloaded exe/zip the same way. [Verification details](docs/BUILD.md#verifying-a-downloaded-release).
@@ -145,6 +137,10 @@ Run administrator PowerShell; commands below are alternatives:
 `status` reports service/tunnel/probe/coverage separately, without proving packet isolation. `stop` retains persistent blocks and automatic startup. `disable` asks for confirmation, disables startup, stops and removes blocks. `recover` attempts emergency block removal without confirmation, even with a broken profile/missing service; it disables/stops an existing service. Discord can go direct after block removal. Use `start` to restore automatic startup and the tunnel; fully restart Discord afterwards.
 
 Uninstall via **Settings → Apps → AURA Split TR → Uninstall**. Normal removal cleans service, rules, files and the private-key data folder. Unexpected/untrusted content or quarantine folders may remain for manual inspection. Downloaded configs are not removed. If removal fails and Discord stays blocked, verify and repair/reinstall the same MSI version, run full-path `recover`, then uninstall again. Forced failure/rollback and recovery error paths have not been tested live.
+
+### Code signing policy
+
+The public betas are unsigned. No antivirus vendor approval is claimed. [Signing requirements and verification](docs/BUILD.md#code-signing-policy) apply to future signed releases. Report a genuine detection privately and leave antivirus protection enabled.
 
 No telemetry. WARP registration and connectivity/physical-egress health checks make network requests; endpoint bootstrap DNS may go outside the tunnel. The VPN provider sees connection metadata. Local logs may contain hosts/IPs: redact before sharing, and never share configs, profiles or keys. This is not an anonymity tool.
 

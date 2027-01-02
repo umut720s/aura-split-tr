@@ -187,6 +187,18 @@ var closeTimeout = 10 * time.Second
 // persistent WFP blocks keep Discord fail-closed in between.
 var ErrCloseTimeout = errors.New("sing-box instance did not close in time")
 
+// ErrPermitClose is returned (wrapped) by Run when the Discord permit of a
+// replaced tunnel could not be closed. Its dynamic WFP session can survive
+// as long as this process, and the next Run gets a guard that does not know
+// it and rejects it as foreign. Only the end of the process removes it.
+var ErrPermitClose = errors.New("close Discord tunnel permit before rebuild")
+
+// NeedsProcessRestart reports whether Run ended with an error after which
+// this process must not start another tunnel.
+func NeedsProcessRestart(err error) bool {
+	return errors.Is(err, ErrCloseTimeout) || errors.Is(err, ErrPermitClose)
+}
+
 // closeBounded closes r but gives up waiting after closeTimeout. A close
 // that hangs keeps running in the background; only the process exit ends
 // it (and removes the TUN and sing-tun's dynamic WFP session).
@@ -349,6 +361,21 @@ var startProbe = func(ctx context.Context, inst runner, p *profile.Profile, url 
 	return true
 }
 
+// needsIPv6Rebuild is checked both after any rate limit and immediately
+// before teardown. A transient address/route change or an unreadable table
+// must not tear down a working instance. If the staged instance sampled a
+// different value during preparation, it is already stale too.
+func needsIPv6Rebuild(pin egressPin, builtV6 bool, staged runner) bool {
+	current, err := hostIPv6ForEgress(pin)
+	if err != nil || current == builtV6 {
+		return false
+	}
+	if b, ok := staged.(hostIPv6Builder); ok {
+		return b.builtHostIPv6() == current
+	}
+	return true
+}
+
 // Run starts the tunnel and blocks until ctx is cancelled, then shuts it
 // down and returns nil.
 //
@@ -468,18 +495,20 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 		type rebuildRequest struct {
 			reason       string
 			connectivity bool
+			ipv6         bool
 			egress       *egressPin
 		}
 		var connectivityLost atomic.Bool
 		rebuild := make(chan rebuildRequest, 1)
-		trigger := func(reason string, connectivity bool) {
+		trigger := func(request rebuildRequest) {
 			select {
-			case rebuild <- rebuildRequest{reason: reason, connectivity: connectivity}:
+			case rebuild <- request:
 			default: // one pending trigger is enough
 			}
 		}
 		watchCtx, stopWatch := context.WithCancel(ctx)
 		healthWake := make(chan struct{}, 1)
+		ipv6Wake := make(chan struct{}, 1)
 		egressRebuild := make(chan egressPin, 1)
 		var wantedEgress atomic.Pointer[egressChoice]
 		healthDone := make(chan struct{})
@@ -524,6 +553,10 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 					case <-t.C:
 					case <-healthWake:
 					case <-source.egressChanges():
+						select {
+						case ipv6Wake <- struct{}{}:
+						default:
+						}
 					}
 				}
 			}()
@@ -547,7 +580,7 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 				lost := r.State == ConnDisconnected && r.Failures >= ProbeDisconnectedAfter
 				connectivityLost.Store(lost)
 				if lost {
-					trigger(fmt.Sprintf("VPN connectivity lost (%d consecutive probe failures)", r.Failures), true)
+					trigger(rebuildRequest{reason: fmt.Sprintf("VPN connectivity lost (%d consecutive probe failures)", r.Failures), connectivity: true})
 				}
 			}
 			go func() {
@@ -558,19 +591,33 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 			close(probeDone)
 		}
 		monitorDone := make(chan struct{})
+		monitorPin := activePin
 		go func() {
 			defer close(monitorDone)
 			t := time.NewTicker(hostCheckInterval)
 			defer t.Stop()
+			var readFailed bool
 			for {
 				select {
 				case <-watchCtx.Done():
 					return
 				case <-t.C:
+				case <-ipv6Wake:
 				}
-				v6, err := hostIPv6ForEgress(activePin)
-				if err == nil && v6 != builtV6 {
-					trigger(fmt.Sprintf("host IPv6 capability changed (built for %v, now %v)", builtV6, v6), false)
+				v6, err := hostIPv6ForEgress(monitorPin)
+				if watchCtx.Err() != nil {
+					return
+				}
+				if err != nil {
+					if !readFailed {
+						logf("WARN", "IPv6 capability unavailable; keeping current tunnel and retrying")
+					}
+					readFailed = true
+					continue
+				}
+				readFailed = false
+				if v6 != builtV6 {
+					trigger(rebuildRequest{reason: fmt.Sprintf("host IPv6 capability changed (built for %v, now %v)", builtV6, v6), ipv6: true})
 				}
 			}
 		}()
@@ -633,7 +680,12 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 			}
 			// Discard a queued probe rebuild if connectivity recovered while
 			// waiting for the rate limit, or the physical link went down.
-			if (request.connectivity && !connectivityLost.Load()) || !canRebuild() {
+			obsolete := func(staged runner) bool {
+				return ctx.Err() != nil || !canRebuild() ||
+					(request.connectivity && !connectivityLost.Load()) ||
+					(request.ipv6 && !needsIPv6Rebuild(activePin, builtV6, staged))
+			}
+			if obsolete(nil) {
 				continue
 			}
 			reason := request.reason
@@ -686,7 +738,7 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 			// probes and link monitoring continue. Revalidate before teardown.
 			latest := wantedEgress.Load()
 			obsoleteEgress := request.egress != nil && (latest == nil || latest.pin != desired || (desired.index == 0 && latest.automatic != requestedDefault))
-			if ctx.Err() != nil || obsoleteEgress || (request.connectivity && !connectivityLost.Load()) || !canRebuild() {
+			if obsoleteEgress || obsolete(next) {
 				if cerr := closeBounded(next); errors.Is(cerr, ErrCloseTimeout) {
 					stopWatchers()
 					_, _ = closeCurrent()
@@ -703,7 +755,15 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 				return nil, terminal(closeErr)
 			}
 			if permitErr != nil {
-				logf("WARN", "close Discord tunnel permit before rebuild: "+permitErr.Error())
+				// Do not reuse a tunnel identity while a stale permit may
+				// survive; see ErrPermitClose.
+				err := fmt.Errorf("%w: %w", ErrPermitClose, permitErr)
+				if cerr := closeBounded(next); cerr != nil {
+					err = errors.Join(err, cerr)
+				}
+				logf("ERROR", err.Error())
+				report(StateError, err.Error())
+				return nil, err
 			}
 			if closeErr != nil {
 				logf("WARN", "close tunnel before rebuild: "+closeErr.Error())
@@ -774,16 +834,26 @@ func Run(ctx context.Context, p *profile.Profile, opts RunOptions) error {
 					if opts.OnEgress != nil {
 						opts.OnEgress(status)
 					}
-					if change && egressRebuildWait(lastRebuild, lastEgressAttempt, lastFailoverBypass, time.Now(), pin.index != 0) == 0 {
+					// A long-lived block instance also owns TUN addresses and
+					// DNS rules. Its NIC can stay up while IPv6 appears or
+					// disappears. Refresh in block mode, never opening a permit.
+					built, hasCapability := fallback.(hostIPv6Builder)
+					refreshV6 := !change && hasCapability && canRebuild() &&
+						needsIPv6Rebuild(activePin, built.builtHostIPv6(), nil)
+					failover := change && pin.index != 0
+					if (change || refreshV6) && egressRebuildWait(lastRebuild, lastEgressAttempt, lastFailoverBypass, time.Now(), failover) == 0 {
 						replacement, err := prepareEgressBox(p, ModeBlock, level, pump, pin)
 						if err != nil {
 							continue
 						}
-						if ctx.Err() != nil {
-							_ = closeBounded(replacement)
+						if ctx.Err() != nil || (refreshV6 && (!canRebuild() || !needsIPv6Rebuild(activePin, built.builtHostIPv6(), replacement))) {
+							if cerr := closeBounded(replacement); errors.Is(cerr, ErrCloseTimeout) {
+								_ = closeBounded(fallback)
+								return nil, terminal(cerr)
+							}
 							continue
 						}
-						if pin.index != 0 && rebuildWait(lastRebuild, time.Now(), minRebuildInterval) > 0 {
+						if failover && rebuildWait(lastRebuild, time.Now(), minRebuildInterval) > 0 {
 							lastFailoverBypass = time.Now()
 						}
 						lastRebuild, lastEgressAttempt = time.Now(), time.Now()

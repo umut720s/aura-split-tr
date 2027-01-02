@@ -43,8 +43,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Version 0.1.0-beta -Strict
 
 Output: `dist\aurasplit.exe`, `dist\AuraSplitTR-<version>-x64.msi` and
 `dist\SHA256SUMS.txt` (both files). Switches: `-NoMsi` (exe only), `-MsiOnly`
-(package the existing `dist\aurasplit.exe`; when signing is configured for a later
-release, the release workflow signs the exe between the two steps).
+(package both existing executables in `dist`; when configured, signing occurs
+between the two steps).
 
 `build.ps1`, `dist\auraclean.exe` yardımcısını da aynı hedef ve tekrarlanabilir
 derleme bayraklarıyla, özel build tag olmadan üretir. `-NoMsi` iki exe'yi derler;
@@ -139,24 +139,53 @@ tagged commit. Each release has `SHA256SUMS.txt` and a GitHub build provenance
 attestation for `aurasplit.exe`, `AuraSplitTR-<version>-x64.msi` and the zip.
 The `.exe` and the `.msi` are **not** Authenticode-signed yet.
 
-### Code signing (prepared, not configured)
+### Code signing policy
 
-The release workflow contains signing steps (`.github/scripts/sign.ps1`,
-signtool + timestamp) that run only when the repository variable
-`AURA_SIGNING_METHOD` is `signtool-pfx` and the secrets
-`SIGN_CERT_PFX_BASE64` / `SIGN_CERT_PASSWORD` plus the variable
-`SIGN_TIMESTAMP_URL` are set. Order: sign the exe → build the MSI around the
-signed exe → sign the MSI → compute SHA256SUMS.txt and the attestation. The
-comments name Azure Trusted Signing and SignPath as alternatives behind the
-same gate. When nothing is configured the steps are skipped and the
-"Signing status" step prints a warning; no placeholder or self-signed
-signature is ever produced. Check a downloaded file with
-`Get-AuthenticodeSignature .\AuraSplitTR-<version>-x64.msi`.
+Signing is not configured. The repository owner is responsible for selecting
+the signing provider and approving the exact source revision. No third party
+has approved these builds. A signed build still requires a separate review
+of network isolation and the release checklist. See the [privacy and network
+disclosures](../README.md#gizlilik-kaynaklar-ve-lisans).
+
+Sign both `aurasplit.exe` and the embedded cleanup helper `auraclean.exe`
+**before** running `build.ps1 -MsiOnly`. Then sign the MSI. The workflow
+extracts both payloads and matches them to the signed files byte for byte.
+It also compares the license and notice files with the source tree and
+verifies the WiX custom action separately under its upstream signature.
+The release embeds the signed Wintun 0.14.1 DLL under its own [distribution
+terms](../THIRD_PARTY_LICENSES.md#t-wintun). Disclose that dependency when
+checking [open-source signing eligibility](https://signpath.org/terms).
+The final check requires a valid timestamped Authenticode signature from
+the same pinned certificate on all three AURA files, before checksums and
+provenance are generated. Never ship the cleanup tool separately.
+
+- For a local hardware-backed key exposed through Windows `CurrentUser\My`,
+  use PowerShell 7.5+, the x64 Windows SDK and the provider's middleware.
+  Set `SIGN_CERT_SHA256` to the 64 hex digits of the SHA-256 digest of
+  the public leaf certificate in DER form and `SIGN_TIMESTAMP_URL` to
+  the issuer's RFC 3161 URL. Use `./.github/scripts/sign.ps1 -UseWindowsStore
+  -Path <file>` on each file in the order above. After signing the MSI, run
+  `./.github/scripts/verify-msi.ps1 -Msi <file> -FinalizeSigned` to verify
+  every signature and refresh `dist/SHA256SUMS.txt`. Discard the pre-signing
+  checksums. The keys stay in the provider.
+- For a CA-authorized exportable key only, create a **protected**
+  `release-signing` environment with reviewers and deployment limited to main.
+  Store `SIGN_CERT_PFX_BASE64` and `SIGN_CERT_PASSWORD` as environment secrets
+  only. Set the two variables above and `AURA_SIGNING_METHOD=signtool-pfx`
+  at repository level. Dispatch from main for a reviewed tag pointing at
+  that exact commit. The runner loads the PFX in memory and removes its
+  temporary certificate registration. Never export a hardware-backed key.
+- With the method unset, the files are unsigned. A draft is then possible only
+  for a pre-release tag such as `v0.1.2-beta`, and its notes must say that the
+  files are unsigned. No signing identity is provisioned by this repository.
+  An attestation and a checksum do not identify a Windows publisher. See [Microsoft SignTool](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool).
+
+### Download checks
 
 1. Checksum (PowerShell):
 
    ```powershell
-   (Get-FileHash .\AuraSplitTR-0.1.0-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
+   (Get-FileHash .\AuraSplitTR-0.1.2-beta-x64.msi -Algorithm SHA256).Hash.ToLower()
    (Get-FileHash .\aurasplit.exe -Algorithm SHA256).Hash.ToLower()
    Get-Content .\SHA256SUMS.txt
    ```
@@ -166,7 +195,7 @@ signature is ever produced. Check a downloaded file with
 2. Provenance (requires the GitHub CLI):
 
    ```sh
-   gh attestation verify AuraSplitTR-0.1.0-beta-x64.msi --repo umut720s/aura-split-tr
+   gh attestation verify AuraSplitTR-0.1.2-beta-x64.msi --repo umut720s/aura-split-tr
    gh attestation verify aurasplit.exe --repo umut720s/aura-split-tr
    ```
 

@@ -34,8 +34,8 @@ ayrılması/prune veya discovery/Apply/readback kaybı eşikleri iptal eder; App
 onarımından önce de eski kapsam okunur. Recover/servis yeniden başlatma yeni kapı
 kurar. Yeniden kaydedilen yol yeni eşik alır. Poll arası kaybolup geri yüklenen,
 hiç gözlenmeyen politika değişimi bu örneklemeyle tespit edilemez.
-Etkileşimli setup/start yalnızca açık `[y/N]` onayından sonra tam manifest yolunu
-aynı process handle üzerinden tekrar okuyup TerminateProcess uygular; klasör
+Etkileşimli setup/start/restart yalnızca açık `[y/N]` onayından sonra tam manifest yolunu
+ve oluşturulma zamanını aynı işlem tanıtıcısıyla doğrular. Özel tarayıcıyı kapatmaz. Klasör
 üyeliği ve ebeveyn ilişkisi kapatma yetkisi vermez. Her servis oturumu yeni kapı
 kurar. Bu yol eşliği yayıncı/imza veya paket sahipliği doğrulaması değildir.
 Süreç örneklemesi launch bariyeri veya paket izolasyonu kanıtı değildir.
@@ -46,8 +46,7 @@ engine regex ve durum sınıflarında kullanılır. `manifest --json` ve üretil
 `tools/leaktest/executable_manifest.json` aynı JSON'dur; eşlik testi drift'i reddeder.
 
 Desktop, updater, helpers, installers, routing fallbacks, browser Discord ve DNS
-ayrı raporlanır. `protected` yalnızca hazır manifest yollarını ifade eder; browser ve
-DNS best-effort / not-covered kalır. Genel izolasyon release kapısı kapalıdır.
+ayrı raporlanır. `protected` yalnızca hazır manifest yollarını ifade eder. Özel Firefox kökü ayrı bir `dedicated-browser` sınıfıdır. Normal tarayıcı ve sistem DNS kapsamı sınırlıdır. Genel izolasyon release kapısı kapalıdır.
 Kanonik olmayan eski kalıcı bloklar korunabilir; tünel permitleri yalnızca
 engine'in kanonik manifest regex'ine uyan yolları kapsar. Daraltılan eski permit
 yeni izin açılamasa da kapatılır; kapatma hatası hazır duruma geçişi engeller.
@@ -68,7 +67,7 @@ yeni izin açılamasa da kapatılır; kapatma hatası hazır duruma geçişi eng
    izni istemeden, kurulu kopyadan çalıştığını **dosya kimliğiyle** doğrular (değilse MSI'yi
    kurmasını söyleyip çıkar), sonra UAC ile yükselir. Sihirbaz sağlayıcı seçtirir:
    - **Cloudflare WARP (ücretsiz)** — cihazda anahtar çifti üretilir, Cloudflare
-     WARP kayıt API'sine yalnızca açık anahtar gönderilir.
+     WARP kayıt API'sine açık anahtar, rastgele seri numarası, kabul zamanı ve sabit PC / en_US değerleri gönderilir.
    - **Proton VPN (Free veya Plus)** — kullanıcı Proton hesabından indirdiği
      WireGuard `.conf` dosyasını verir.
    - **Diğer WireGuard** — herhangi bir standart `.conf`.
@@ -94,8 +93,8 @@ yeni izin açılamasa da kapatılır; kapatma hatası hazır duruma geçişi eng
      `discord.dev`, ... ve tam ad `discord-attachments-uploads-prd.storage.googleapis.com`)
      **her süreçten** (tarayıcılar dahil) → `wg`. `TunnelBrowserDiscord` profil alanı
      uyumluluk için durur ama artık etkisizdir.
-   - Diğer her şey → `direct`. Yerel ağ (RFC1918, link-local, multicast) TUN dışında.
-   - Listelenen Discord alan adlarının ve Discord süreçlerinin DNS sorguları tünel
+   - Sahipsiz TCP/UDP ve TUN üzerinden yakalanan sahipsiz DNS, korunan trafik gibi işlenir. Özel adresler, CGNAT ve IPv6 ULA hedeflerinde korunan veya sahipsiz bağlantılar reddedilir. Tanınan ilgisiz programlar yerel ağa doğrudan gider. İşletim sisteminin daha özel rotaları ayrıca denetlenmelidir.
+   - Listelenen Discord alan adlarının, korunan süreçlerin ve sahibi bulunamayan TUN akışlarının yakalanmış DNS sorguları tünel
      üzerinden (tünel içi UDP DNS: profil DNS'i ya da 1.1.1.1) çözülür; diğerleri
      yerel DNS. `dns.reverse_mapping` açıktır.
 5. Tünel başlatılamazsa (ör. açılışta ağ yok) hizmet aynı TUN ile **engelleme
@@ -192,6 +191,7 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
 | Kalıcı filtre, ağırlık 1 | BLOCK: `ALE_APP_ID == <program>` |
 | Dinamik filtre, ağırlık 10 | PERMIT: `ALE_APP_ID == <program>` ve `FWPM_CONDITION_IP_LOCAL_INTERFACE == <TUN LUID>`; `FWPM_SESSION_FLAG_DYNAMIC` oturumunda, yalnızca normal tünel başladıktan sonra |
 
+- Özel Firefox köküne kalıcı loopback izni verilmez. Bu sınıf için güvenilir dizin ve dosya, DNS şablonu ve kayıt defteri çakışma denetimi uygulanır. Ayrıntılar [test notlarında](docs/RELEASE_CANDIDATE.md).
 - Aynı alt katmanda en yüksek ağırlıklı eşleşen filtre karar verir: loopback izni >
   tünel izni > engel. sing-tun'un TUN izni (11) "yumuşak" izin olduğu için alt
   katmanımızdaki engel TUN dışında yine geçerlidir.
@@ -215,23 +215,16 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   `ApplyResult.OverBudget` / `IncompleteError.OverBudget` ile bildirilir, geçiş eksik
   sayılır. Dinamik izin (`PermitOnTunnel`) aynı bütçeyi uygular. Bulma da profil başına
   128 yolda durur (`ErrCapReached`, diğer profiller etkilenmez).
-- **Silme kuralı (`Apply(yollar, kip)`):** `AddOnly` hiçbir filtre silmez. `Authoritative`
-  yalnızca (a) tarama hatasız bittiyse (sınır aşımı yok, her klasör okunabildi) ve (b) her
-  yolun uygulama kimliği okunabildiyse siler; (c) kaydedilmiş yolu diskte hâlâ var olan
-  (ya da varlığı denetlenemeyen) bir filtre **asla** silinmez. Kimliği okunamayan ama var
-  olan yol "çözülmemiş" sayılır: geçiş `AddOnly`'ye düşer, `*IncompleteError` döner,
-  mevcut filtreleri korunur. Dosya artık yoksa "eksik" değil "gitmiş" sayılır. Sonuç
-  (`ApplyResult.Covered`) istenen ve çözülen yollar ile tutulan her filtrenin kayıtlı
-  yoludur; bu, önceki süreçten WFP'de kalan kurallar dahil **başlangıç kümesidir
-  (baseline)**: yeni bir `Guard`'ın ilk uzlaştırması eksik taramayla bunları küçültemez ve
-  tünel izni bunları da kapsar.
+- **Güncelleme ve silme.** Normal bir tam taramada kaybolan yolun mevcut engeli en az üç dakika korunur. Eksik tarama bu süreyi sıfırlar. Eksik dosya bütçeyi kullanır ve aktif tünel izni almaz. `AddOnly` eksik taramaya dayanarak kalıcı engelleri budamaz. Hatalı izinlerin kaldırılması ve bozulmuş kuralların aynı işlem içinde onarımı yine yapılır. Kayıtlı tarayıcı için güncel güven doğrulaması kaybedilirse yalnız onun dinamik izni geri alınır. Tarayıcı sorunu hazır durumu engeller, Discord tünelinin açılmasını engellemez. Kimliği o an okunamayan bir dosya da hazır durumu engeller, ama kuralları bozulmamış programların açık izinlerini kapatmaz.
 - Program bulma: `HKLM\...\ProfileList` (yalnızca `S-1-5-21-*` ve `S-1-12-1-*`; okunamayan
   kullanıcı girdisi hata sayılır), her profilde
-  `AppData\Local\{Discord,DiscordPTB,DiscordCanary,DiscordDevelopment}\Update.exe` ve
-  dört destekli kurulum kökündeki ve SquirrelTemp içindeki `Discord*Setup*.exe`, her
-  `app-*` içindeki bilinen istemci/yardımcı EXE'ler ve manifestte belirtilen
-  discord_utils/DiscordSystemHelper, discord_voice/audio_effects_helper ve
-  gpu_encoder_helper göreli yolları. Yol bileşenleri reparse point olamaz. Sınırlar: 64 profil,
+  `AppData\Local\{Discord,DiscordPTB,DiscordCanary,DiscordDevelopment}` kökündeki
+  `Update.exe`, `updater_bootstrap.exe` ve başlatıcı `Discord.exe`,
+  dört destekli kurulum kökündeki ve SquirrelTemp içindeki `Discord*Setup*.exe`, her sürüm
+  klasöründeki (`app-*`, yeni istemcinin `phoenix-*` klasörü ve aynı `ad-sürüm` biçimindeki
+  diğerleri) bilinen istemci/yardımcı EXE'ler ve manifestte belirtilen modül yolları
+  (discord_utils, discord_voice, discord_clips). Sürüm klasöründeki tanınmayan bir EXE
+  engellenir ama tünel izni almaz. Yol bileşenleri reparse point olamaz. Sınırlar: 64 profil,
   16 exe/klasör, modül seviyesi başına 64 giriş, kök listelemelerinde 4096 giriş,
   profil başına 128, toplam 1024 yol; sınır/okuma hatası `ErrCapReached`/incomplete
   üretir. Derin veya özel konumlar, Temp child launch kapsamı dışarıdadır.
@@ -248,7 +241,7 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   eksik/başarısız veya eski akış kapısı bekliyor) 10 sn'de bir. Değişmeyen envanterde de
   Apply/readback tekrarlanır; çözülmemiş programlar ve başarısız izinler yeniden denenir.
 - **Kalan güncelleme yarışı (mimari sınır):** kurallar tam yola bağlıdır; gelecekteki bir
-  sürüm ilk bağlantısından önce garanti olarak kapsanamaz. (1) Yeni `app-*` sürümü
+  sürüm ilk bağlantısından önce garanti olarak kapsanamaz. (1) Yeni bir sürüm
   izleyicinin uzlaştırması bitmeden (~1 sn) çalışır **ve** aynı anda tünel/hizmet
   çalışmıyorsa doğrudan çıkabilir (hizmet çalışırken sing-box süreç yolu kuralıyla onu
   tünele yönlendirir). (2) Hizmet durmuşken hazırlanmış bir sürüm hizmet yeniden başlayıp
@@ -256,15 +249,16 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   sırada indirme yapamaz, ancak el ile kopyalanan ya da durdurmadan hemen önce inen bir
   sürüm bu pencereye girer. Fail-closed yalnızca bulunan envanteri kapsar; `status` bunu
   "Kapsam" satırında gösterir.
-- Tünel izni engel envanterinden ayrı izlenir (`permitDirty`): küme büyürken önce yeni
-  dinamik izin oturumu (yeni ∪ eski kapsam) açılır, sonra kalıcı küme uygulanır, ardından
-  izin engellenen kümeye (`Covered`) göre yeniden eşitlenir. Eski bir oturum yalnızca
+- **Kural sırası.** Yeni bir yola dinamik tünel izni vermeden önce kalıcı engeller yazılır ve okunur. Gerçek AppID, filtre koşulları, ağırlık, alt katman, izin verilen arayüz ve dinamik izinler denetlenir. `status` ile başlatma denetimi hizmet kaydının yanında güncel WFP kapsamını da gerektirir. Eski bir oturum yalnızca
   diğer açık oturumlar onun izin verdiği ve hâlâ kümede olan her yolu kapsıyorsa kapatılır:
   eksik bir yenisi (ör. A'nın uygulama kimliği geçici olarak okunamadı) eski oturumu
   kapatmaz, ikisi birlikte kalır. En fazla `MaxPermitSessions` = 2 oturum; hiçbir eskiyi
   emekliye ayıramayan yeni bir oturum bu sınırı aşacaksa yeni oturum kapatılır (yeni
   programlar engelli kalır). Tek ve tam bir oturum dışındaki her durum "izin eksik"tir ve
-  yeniden denenir. İzin açılamazsa eski izin kalır, durum
+  yeniden denenir. Kümeden çıkan bir yolu (silinen eski sürüm, güveni düşen tarayıcı) kapsayan
+  oturum, yenisi açıldıktan hemen sonra kapatılır; çalışan Discord arada kopmaz. Yenisi
+  açılamazsa o oturum yine kapatılır. Manifest dışı bir yol varsa önce eski oturum kapatılır.
+  Küme daralmamışsa ve izin açılamazsa eski izin kalır, durum
   "izin eksik" olur ve yol değişmese de yeniden denenir; `status` izni yalnızca kapsadığı
   programlar için "açık" gösterir (`PermitApps`/`PermitComplete`).
 - Eşzamanlılık: süreç içinde her yazma işlemi (`Apply`, `PermitOnTunnel`, `RemoveAll`)
@@ -295,6 +289,8 @@ gerçek `FindFirstChangeNotification` testi geçici klasörde); gerçek WFP ça�
   `Run` `StateError` bildirip döner, `serviceRun` bunu `service.ErrFatal` ile sarar, gözetici
   yeniden denemez, hizmet sıfırdan farklı kodla durur ve SCM kurtarma eylemi temiz bir
   süreçte yeniden başlatır; arada kalıcı engeller Discord'u fail-closed tutar.
+  Tünel yenilenirken eski izin oturumu kapatılamazsa (`engine.ErrPermitClose`) aynı yol izlenir:
+  oturumu yalnızca sürecin bitmesi siler.
 - Engelleme modunda (tünel başlatılamadı) ve yeniden deneme aralığında izin yoktur.
   İzin açılamazsa tünel kapatılır ve başlatma hatası gibi engelleme moduna geçilir.
 - Hizmet `BFE` hizmetine bağımlıdır (MSI yazar; `setup` `service.Verify` ile komut satırını,

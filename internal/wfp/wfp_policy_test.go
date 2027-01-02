@@ -116,8 +116,9 @@ func (s *fakeSession) AddSubLayer() error {
 	return nil
 }
 
-func (s *fakeSession) HasProvider() (bool, error) { return s.bfe.provider, nil }
-func (s *fakeSession) HasSubLayer() (bool, error) { return s.bfe.sublayer, nil }
+func (s *fakeSession) HasProvider() (bool, error)   { return s.bfe.provider, nil }
+func (s *fakeSession) ProviderReady() (bool, error) { return s.HasProvider() }
+func (s *fakeSession) HasSubLayer() (bool, error)   { return s.bfe.sublayer, nil }
 
 func (s *fakeSession) Filters() ([]FilterRecord, error) {
 	s.bfe.mu.Lock()
@@ -125,7 +126,12 @@ func (s *fakeSession) Filters() ([]FilterRecord, error) {
 	s.logf("list filters txn=%v", s.inTxn)
 	var out []FilterRecord
 	for id, f := range s.bfe.filters {
-		out = append(out, FilterRecord{ID: id, Key: f.f.Key, Layer: f.f.Layer, Action: f.f.Action, Persistent: f.f.Persistent, Disabled: f.disabled, Path: f.f.Path})
+		out = append(out, FilterRecord{
+			ID: id, Key: f.f.Key, Layer: f.f.Layer, Action: f.f.Action,
+			Persistent: f.f.Persistent, Disabled: f.disabled, Path: f.f.Path,
+			AppID: f.f.AppID, Weight: f.f.Weight, Loopback: f.f.Loopback,
+			LocalInterface: f.f.LocalInterface,
+		})
 	}
 	return out, nil
 }
@@ -253,7 +259,7 @@ func appFilters(b *fakeBackend, path string) int {
 
 func TestApplyCreatesProviderSublayerAndFilters(t *testing.T) {
 	b := newFake()
-	fw := &Firewall{b: b}
+	fw := &Firewall{b: b, lstat: existsAll}
 	paths := []string{`C:\u\a\Discord\Update.exe`, `C:\u\a\Discord\app-1\Discord.exe`}
 	res := mustApply(t, fw, paths, Authoritative)
 	if !b.bfe.provider || !b.bfe.sublayer {
@@ -323,7 +329,7 @@ func TestApplyAddOnlyNeverDeletes(t *testing.T) {
 	b := newFake()
 	a, c := `C:\u\x\Discord\Update.exe`, `C:\u\x\Discord\app-1\Discord.exe`
 	mustApply(t, &Firewall{b: b}, []string{a, c}, Authoritative)
-	fresh := &Firewall{b: b} // e.g. the next service process
+	fresh := &Firewall{b: b, lstat: existsAll} // e.g. the next service process
 	res := mustApply(t, fresh, nil, AddOnly)
 	if n := b.bfe.count(persistentOnly); n != 16 {
 		t.Fatalf("add-only removed filters: %d left", n)
@@ -512,7 +518,7 @@ func TestGuardFreshBaselineFromWFP(t *testing.T) {
 	mustApply(t, &Firewall{b: b}, []string{a, c}, Authoritative)
 	var found []string
 	derr := errors.New("access denied")
-	g := NewGuard(&Firewall{b: b}, func() ([]string, error) { return found, derr }, nil, nil)
+	g := NewGuard(&Firewall{b: b, lstat: existsAll}, func() ([]string, error) { return found, derr }, nil, nil)
 	if err := g.Reconcile(); !errors.Is(err, ErrIncomplete) {
 		t.Fatalf("Reconcile = %v", err)
 	}

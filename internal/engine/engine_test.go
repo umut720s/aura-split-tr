@@ -112,8 +112,8 @@ func checkStructure(t *testing.T, p *profile.Profile, cfg []byte, mode Mode) {
 		wantAction, wantOutbound = "reject", ""
 	}
 	r := c.Route.Rules
-	if len(r) != 6 || r[0].Action != "sniff" || r[1].Action != "hijack-dns" || r[1].Protocol[0] != "dns" ||
-		!r[2].IPIsPrivate || r[2].Outbound != TagDirect {
+	if len(r) != 7 || r[6].Type != "logical" || r[0].Action != "sniff" || r[1].Action != "hijack-dns" || r[1].Protocol[0] != "dns" ||
+		r[2].Action != "reject" || r[2].Mode != "and" || len(r[2].Rules) != 2 || !contains(r[2].Rules[0].IPCIDR, "100.64.0.0/10") {
 		t.Fatalf("unexpected rule prefix: %+v", r)
 	}
 	for _, rule := range r[3:] {
@@ -304,12 +304,25 @@ func TestManifestOnlyRulesKeepUnrelatedDirect(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, r := range c.Route.Rules[3:] {
+			if r.Type == "logical" {
+				// Unidentified owner rule; see TestUnknownOwnerNeverDirect.
+				if r.Mode != "and" || len(r.Rules) != 2 || len(r.Rules[0].Network) == 0 || !r.Rules[1].Invert || len(r.Rules[1].ProcessPathRegex) == 0 {
+					t.Fatal("unconditional protected route", r)
+				}
+				continue
+			}
 			if len(r.ProcessPathRegex)+len(r.ProcessName)+len(r.Domain)+len(r.DomainSuffix) == 0 {
 				t.Fatal("unconditional protected route", r)
 			}
 		}
 		for _, r := range c.DNS.Rules {
 			if r.Server == TagDNSRemote || r.Action == "reject" {
+				if r.Type == "logical" {
+					if r.Mode != "and" || len(r.Rules) != 2 || !contains(r.Rules[0].Inbound, TagTun) || !r.Rules[1].Invert || !contains(r.Rules[1].ProcessPathRegex, resolvedOwnerRegex) {
+						t.Fatal("unscoped unidentified DNS rule", r)
+					}
+					continue
+				}
 				if len(r.ProcessPathRegex)+len(r.ProcessName)+len(r.Domain)+len(r.DomainSuffix) == 0 {
 					t.Fatal("unconditional protected DNS", r)
 				}

@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"net"
 	"net/netip"
+	"regexp"
 	"strconv"
+	"strings"
 
 	"aurasplit/internal/manifest"
 	"aurasplit/internal/profile"
@@ -39,6 +41,12 @@ const DiscordInstallDirectoryRegex = `(?i)\\AppData\\Local\\(?:Discord|DiscordPT
 
 const DiscordInstallerRegex = `(?i)\\Discord\w*Setup[^\\]*\.exe$`
 
+// resolvedOwnerRegex matches process paths that identify a real owner: a
+// drive or UNC path, or the kernel (":System", PID 4). It deliberately does
+// not match ":System Idle Process": Windows reports PID 0 for sockets that no
+// longer have an owner, which is a failed identification, not an identity.
+const resolvedOwnerRegex = `^(?:[A-Za-z]:\\|\\\\|:System$)`
+
 var DiscordProcessNames = []string{"Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe", "DiscordDevelopment.exe"}
 
 // DiscordDomains is the Discord-owned domain set (domain_suffix semantics).
@@ -67,19 +75,55 @@ var DiscordHosts = []string{
 	"discord-attachments-uploads-prd.storage.googleapis.com",
 }
 
-// excludedRoutes never enter the TUN: private LAN, CGNAT, link-local,
-// multicast and broadcast ranges.
+// Never exclude private unicast ranges from the TUN just because they
+// normally identify LAN hosts. A protected flow could be targeting a local
+// proxy or a private address returned by DNS. Windows' own more-specific
+// routes can still win, so enrolled processes also need the WFP policy.
 var excludedRoutes = []string{
-	"10.0.0.0/8",
-	"100.64.0.0/10",
-	"169.254.0.0/16",
-	"172.16.0.0/12",
-	"192.168.0.0/16",
-	"224.0.0.0/4",
-	"255.255.255.255/32",
-	"fc00::/7",
-	"fe80::/10",
-	"ff00::/8",
+	"169.254.0.0/16", "224.0.0.0/4", "255.255.255.255/32",
+	"fe80::/10", "ff00::/8",
+}
+
+// Protected unicast to these ranges must neither reach a local listener
+// directly nor be forwarded to a similarly addressed host at the VPN.
+func privateDestinations() []string {
+	ranges := []string{
+		"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+		"169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16",
+		"::/128", "::1/128", "fc00::/7", "fe80::/10",
+	}
+	// sing-box compares netip addresses without unmapping IPv4-in-IPv6.
+	for _, cidr := range ranges {
+		prefix := netip.MustParsePrefix(cidr)
+		if prefix.Addr().Is4() {
+			mapped := netip.AddrFrom16(prefix.Addr().As16())
+			ranges = append(ranges, netip.PrefixFrom(mapped, 96+prefix.Bits()).String())
+		}
+	}
+	return ranges
+}
+
+// sing-box process_name compares literal bytes. Windows executable names
+// are normally case-insensitive, including names outside the install roots.
+func basenameRegex(names []string) string {
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = regexp.QuoteMeta(name)
+	}
+	return `(?i)(?:^|[\\/])(?:` + strings.Join(quoted, "|") + `)$`
+}
+
+// SNI and HTTP Host metadata can retain an absolute name's final dot.
+// Keep the shared storage zone exact and its sibling names unrelated.
+func absoluteDomainRegex() string {
+	var names []string
+	for _, host := range DiscordHosts {
+		names = append(names, "^"+regexp.QuoteMeta(host))
+	}
+	for _, zone := range DiscordDomains {
+		names = append(names, `(?:^|\.)`+regexp.QuoteMeta(zone))
+	}
+	return `(?i)(?:` + strings.Join(names, "|") + `)\.$`
 }
 
 // ---- minimal typed mirror of the sing-box 1.14 JSON schema ----
@@ -117,14 +161,19 @@ type dnsServer struct {
 }
 
 type dnsRule struct {
-	ProcessName      []string `json:"process_name,omitempty"`
-	ProcessPathRegex []string `json:"process_path_regex,omitempty"`
-	Domain           []string `json:"domain,omitempty"`
-	DomainSuffix     []string `json:"domain_suffix,omitempty"`
-	QueryType        []string `json:"query_type,omitempty"`
-	Action           string   `json:"action"`
-	Server           string   `json:"server,omitempty"`
-	Rcode            string   `json:"rcode,omitempty"`
+	Type             string    `json:"type,omitempty"`
+	Mode             string    `json:"mode,omitempty"`
+	Rules            []dnsRule `json:"rules,omitempty"`
+	Invert           bool      `json:"invert,omitempty"`
+	Inbound          []string  `json:"inbound,omitempty"`
+	ProcessName      []string  `json:"process_name,omitempty"`
+	ProcessPathRegex []string  `json:"process_path_regex,omitempty"`
+	Domain           []string  `json:"domain,omitempty"`
+	DomainSuffix     []string  `json:"domain_suffix,omitempty"`
+	QueryType        []string  `json:"query_type,omitempty"`
+	Action           string    `json:"action,omitempty"`
+	Server           string    `json:"server,omitempty"`
+	Rcode            string    `json:"rcode,omitempty"`
 }
 
 type wgEndpoint struct {
@@ -168,6 +217,7 @@ type plainOutbound struct {
 }
 
 type routeOptions struct {
+	FindProcess           bool        `json:"find_process"`
 	DefaultInterface      string      `json:"default_interface,omitempty"`
 	Rules                 []routeRule `json:"rules"`
 	Final                 string      `json:"final"`
@@ -176,14 +226,21 @@ type routeOptions struct {
 }
 
 type routeRule struct {
-	Protocol         []string `json:"protocol,omitempty"`
-	IPIsPrivate      bool     `json:"ip_is_private,omitempty"`
-	ProcessName      []string `json:"process_name,omitempty"`
-	ProcessPathRegex []string `json:"process_path_regex,omitempty"`
-	Domain           []string `json:"domain,omitempty"`
-	DomainSuffix     []string `json:"domain_suffix,omitempty"`
-	Action           string   `json:"action"`
-	Outbound         string   `json:"outbound,omitempty"`
+	DomainRegex []string `json:"domain_regex,omitempty"`
+	// Type "logical" combines Rules with Mode; empty means a default rule.
+	Type             string      `json:"type,omitempty"`
+	Mode             string      `json:"mode,omitempty"`
+	Rules            []routeRule `json:"rules,omitempty"`
+	Invert           bool        `json:"invert,omitempty"`
+	Network          []string    `json:"network,omitempty"`
+	Protocol         []string    `json:"protocol,omitempty"`
+	IPCIDR           []string    `json:"ip_cidr,omitempty"`
+	ProcessName      []string    `json:"process_name,omitempty"`
+	ProcessPathRegex []string    `json:"process_path_regex,omitempty"`
+	Domain           []string    `json:"domain,omitempty"`
+	DomainSuffix     []string    `json:"domain_suffix,omitempty"`
+	Action           string      `json:"action,omitempty"`
+	Outbound         string      `json:"outbound,omitempty"`
 }
 
 // Mode selects the configuration variant.
@@ -370,6 +427,10 @@ func buildConfig(p *profile.Profile, logOpts logOptions, mode Mode, env netEnv) 
 	processNames := append(append([]string{}, DiscordProcessNames...), p.ExtraProcessNames...)
 	pathRegex := []string{manifest.PathRegex(), DiscordInstallDirectoryRegex, DiscordInstallerRegex}
 
+	if len(processNames) != 0 {
+		pathRegex = append(pathRegex, basenameRegex(processNames))
+	}
+
 	// discord is the action applied to classified Discord traffic.
 	discord := routeRule{Action: "route", Outbound: TagWG}
 	discordDNS := dnsRule{Action: "route", Server: TagDNSRemote}
@@ -386,23 +447,41 @@ func buildConfig(p *profile.Profile, logOpts logOptions, mode Mode, env netEnv) 
 		return r
 	}
 
-	// The Discord domain list is tunnelled from every process (browsers,
-	// installers started by any parent), not only from Discord itself.
+	// Use the same selectors on both sides of the private-destination
+	// decision. In sing-box a domain and ip_cidr in one default rule are
+	// alternatives, so the intersection must be an explicit logical AND.
+	protected := []routeRule{{ProcessPathRegex: pathRegex}}
+	if len(processNames) != 0 {
+		protected = append(protected, routeRule{ProcessName: processNames})
+	}
+	protected = append(protected,
+		routeRule{Domain: DiscordHosts, DomainSuffix: DiscordDomains, DomainRegex: []string{absoluteDomainRegex()}},
+		// P0-D: if owner lookup fails, a TCP/UDP flow may belong to Discord.
+		routeRule{Type: "logical", Mode: "and", Rules: []routeRule{
+			{Network: []string{"tcp", "udp"}},
+			{ProcessPathRegex: []string{resolvedOwnerRegex}, Invert: true},
+		}},
+	)
 	routeRules := []routeRule{
 		{Action: "sniff"},
 		{Protocol: []string{"dns"}, Action: "hijack-dns"},
-		{IPIsPrivate: true, Action: "route", Outbound: TagDirect},
-		withRoute(routeRule{ProcessPathRegex: pathRegex}),
+		{Type: "logical", Mode: "and", Action: "reject", Rules: []routeRule{
+			{IPCIDR: privateDestinations()},
+			{Type: "logical", Mode: "or", Rules: protected},
+		}},
 	}
-	if len(processNames) > 0 {
-		routeRules = append(routeRules, withRoute(routeRule{ProcessName: processNames}))
+	for _, selector := range protected {
+		routeRules = append(routeRules, withRoute(selector))
 	}
-	routeRules = append(routeRules, withRoute(routeRule{Domain: DiscordHosts, DomainSuffix: DiscordDomains}))
 
-	// DNS: on Windows most lookups come from the DNS Client service, so the
-	// process rules only catch apps with their own resolver; the domain rule
-	// is what guarantees the listed Discord names never reach the ISP
-	// resolver.
+	// On Windows the DNS Client service normally owns delegated queries:
+	// always match the listed names even when an ordinary owner is visible.
+	// Apply the unknown-owner policy only to intercepted TUN requests, not
+	// to sing-box internal lookups such as endpoint bootstrap.
+	unknownDNS := dnsRule{Type: "logical", Mode: "and", Rules: []dnsRule{
+		{Inbound: []string{TagTun}},
+		{ProcessPathRegex: []string{resolvedOwnerRegex}, Invert: true},
+	}}
 	hostV6 := env.hostIPv6
 	// Only give the TUN an IPv6 address (and therefore an IPv6 default
 	// route) when the host itself has IPv6. Otherwise applications that
@@ -437,12 +516,16 @@ func buildConfig(p *profile.Profile, logOpts logOptions, mode Mode, env netEnv) 
 			dnsRules = append(dnsRules, r2)
 		}
 		dnsRules = append(dnsRules, r3)
+		unknownAAAA := unknownDNS
+		unknownAAAA.Rules = append([]dnsRule{{QueryType: aaaa.QueryType}}, unknownDNS.Rules...)
+		unknownAAAA.Action, unknownAAAA.Rcode = aaaa.Action, aaaa.Rcode
+		dnsRules = append(dnsRules, unknownAAAA)
 	}
 	dnsRules = append(dnsRules, withDNS(dnsRule{ProcessPathRegex: pathRegex}))
 	if len(processNames) > 0 {
 		dnsRules = append(dnsRules, withDNS(dnsRule{ProcessName: processNames}))
 	}
-	dnsRules = append(dnsRules, withDNS(dnsRule{Domain: DiscordHosts, DomainSuffix: DiscordDomains}))
+	dnsRules = append(dnsRules, withDNS(dnsRule{Domain: DiscordHosts, DomainSuffix: DiscordDomains}), withDNS(unknownDNS))
 
 	servers := []dnsServer{{Type: "local", Tag: TagDNSLocal, BindInterface: env.egress.alias}}
 	var endpoints []wgEndpoint
@@ -500,6 +583,7 @@ func buildConfig(p *profile.Profile, logOpts logOptions, mode Mode, env netEnv) 
 		}},
 		Outbounds: outbounds,
 		Route: routeOptions{
+			FindProcess:           true,
 			Rules:                 routeRules,
 			Final:                 TagDirect,
 			AutoDetectInterface:   env.egress.index == 0,

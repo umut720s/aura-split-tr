@@ -78,9 +78,6 @@ func TestBuildFilterMarshalling(t *testing.T) {
 	}
 }
 
-// unionPtr reads the FWP_VALUE0 union as the pointer it holds.
-func unionPtr(v *fwpValue0) unsafe.Pointer { return *(*unsafe.Pointer)(unsafe.Pointer(&v.value)) }
-
 func TestBuildFilterBlockMinimal(t *testing.T) {
 	var pin runtime.Pinner
 	defer pin.Unpin()
@@ -112,6 +109,90 @@ func TestParseFilterForeignProvider(t *testing.T) {
 	}
 	if _, ok := parseFilter(nil, LayerConnectV4); ok {
 		t.Fatal("nil accepted")
+	}
+}
+
+func TestNativeConditionReadback(t *testing.T) {
+	a := app{path: "example.exe", id: []byte("application-id")}
+	for _, want := range append(persistentFilters([]app{a}), tunnelFilters([]app{a}, 7)...) {
+		var pin runtime.Pinner
+		defer pin.Unpin()
+		f, err := buildFilter(&pin, &want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conds := unsafe.Slice(f.filterCondition, f.numFilterConditions)
+		b := (*fwpByteBlob)(unionPtr(&conds[0].conditionValue))
+		if len(conds) == 2 {
+			conds[0], conds[1] = conds[1], conds[0]
+		}
+		got, ok := parseFilter(f, want.Layer)
+		*b.data = 'x' // simulate BFE releasing or reusing its output
+		if !ok || !got.matches(want) {
+			t.Fatalf("readback mismatch for %+v: %+v", want, got)
+		}
+	}
+}
+
+func TestBFEIndexedReadback(t *testing.T) {
+	a := app{path: "example.exe", id: []byte("application-id")}
+	for _, want := range append(persistentFilters([]app{a}), tunnelFilters([]app{a}, 7)...) {
+		var pin runtime.Pinner
+		defer pin.Unpin()
+		f, err := buildFilter(&pin, &want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f.flags&0x40 != 0 {
+			t.Fatal("INDEXED is readback metadata, not a requested rule flag")
+		}
+		f.flags |= 0x40 // FWPM_FILTER_FLAG_INDEXED (Windows SDK fwpmtypes.idl)
+		if rec, ok := parseFilter(f, want.Layer); !ok || !rec.matches(want) {
+			t.Fatalf("valid indexed rule rejected: %+v", rec)
+		}
+		for _, bit := range []uint32{0x2, 0x8, 0x20, 0x100, 0x80000000} {
+			f.flags |= bit
+			if rec, ok := parseFilter(f, want.Layer); !ok || rec.matches(want) {
+				t.Fatalf("indexed rule hid an unsafe flag %#x", bit)
+			}
+			f.flags &^= bit
+		}
+	}
+}
+
+func TestNativeConditionDrift(t *testing.T) {
+	for name, modify := range map[string]func(*fwpmFilter0, []fwpmFilterCondition0){
+		"sublayer":      func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.subLayerKey.Data1++ },
+		"layer":         func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.layerKey = windows.GUID{} },
+		"flags":         func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.flags |= 8 },
+		"weight type":   func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.weight.typ = fwpUint32 },
+		"no conditions": func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.filterCondition = nil },
+		"app match":     func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[0].matchType++ },
+		"app type":      func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[0].conditionValue.typ = fwpUint32 },
+		"missing blob":  func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[0].conditionValue.value = 0 },
+		"oversized blob": func(_ *fwpmFilter0, c []fwpmFilterCondition0) {
+			(*fwpByteBlob)(unionPtr(&c[0].conditionValue)).size = maxProviderData + 1
+		},
+		"duplicate app condition": func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[1] = c[0] },
+		"extra condition":         func(f *fwpmFilter0, _ []fwpmFilterCondition0) { f.numFilterConditions = 3 },
+		"loopback flag":           func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[1].conditionValue.value |= 2 },
+		"loopback match":          func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[1].matchType++ },
+		"unknown condition":       func(_ *fwpmFilter0, c []fwpmFilterCondition0) { c[1].fieldKey.Data1++ },
+	} {
+		t.Run(name, func(t *testing.T) {
+			var pin runtime.Pinner
+			defer pin.Unpin()
+			want := persistentFilters([]app{{path: "example.exe", id: []byte("app")}})[0]
+			f, err := buildFilter(&pin, &want)
+			if err != nil {
+				t.Fatal(err)
+			}
+			modify(f, unsafe.Slice(f.filterCondition, f.numFilterConditions))
+			got, ok := parseFilter(f, want.Layer)
+			if !ok || !got.Invalid || got.matches(want) {
+				t.Fatalf("drift must remain enumerable but not valid: %+v", got)
+			}
+		})
 	}
 }
 

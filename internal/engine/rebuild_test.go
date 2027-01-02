@@ -213,41 +213,177 @@ func TestRunRebuildOnDisconnect(t *testing.T) {
 	}
 }
 
-// A change of the host IPv6 capability (checked periodically) rebuilds the
-// tunnel once; the replacement is built for the new value, so it is stable.
-func TestRunRebuildOnHostIPv6Change(t *testing.T) {
-	events, opts := rebuildFakes(t, script{}, nil)
-	hostCheckInterval = 2 * time.Millisecond
-	var v6 atomic.Bool
-	old := hostIPv6
-	hostIPv6 = func() (bool, error) { return v6.Load(), nil }
-	t.Cleanup(func() { hostIPv6 = old })
+func TestRunNoHandoverOnPermitCloseFailure(t *testing.T) {
+	events, opts := rebuildFakes(t, script{}, disconnectOnce("tunnel#1"))
+	closeFailure := errors.New("permit close failed")
+	opts.OnTunnelUp = func() (io.Closer, error) {
+		return closerFunc(func() error {
+			events.add("permit close failed")
+			return closeFailure
+		}), nil
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var sl stateLog
-	started := 0
-	opts.OnState = func(s State, d string) {
-		sl.on("", nil)(s, d)
-		if s == StateTunnelStarted {
-			started++
-			switch started {
-			case 1:
-				v6.Store(true) // the network gained IPv6 after the start
-			case 2:
-				// Give the monitor a few periods to prove it stays quiet.
-				go func() { time.Sleep(30 * time.Millisecond); cancel() }()
-			}
-		}
+	opts.OnState = cancelOnNth(2, cancel, &sl)
+	err := Run(ctx, testProfile(t, profile.ProviderWARP), opts)
+	if !errors.Is(err, closeFailure) || !strings.Contains(sl.String(), string(StateError)) {
+		t.Fatalf("unexpected shutdown: err=%v, states=%s", err, sl.String())
 	}
-	if err := Run(ctx, testProfile(t, profile.ProviderWARP), opts); err != nil {
-		t.Fatal(err)
+	// A retry in this process would use a new guard that does not know the
+	// surviving permit session; only the end of the process removes it.
+	if !NeedsProcessRestart(err) {
+		t.Fatalf("a surviving permit must end the process: %v", err)
 	}
 	got := joined(events.get())
-	if strings.Count(got, "start tunnel#") != 2 || !strings.Contains(got, "prepare tunnel#2|close permit|close tunnel#1|start tunnel#2") {
-		t.Fatalf("events %s", got)
+	if !strings.HasSuffix(got, "prepare tunnel#2|permit close failed|close tunnel#1|close tunnel#2") || strings.Contains(got, "start tunnel#2") {
+		t.Fatalf("unsafe handover: %s", got)
 	}
-	if strings.Contains(got, "tunnel#3") {
-		t.Fatalf("rebuilt again although the capability did not change: %s", got)
+}
+
+// Keep the NIC fixed. Only the address family's capability changes. Simulated
+// time also exercises stale queued and prepared requests without wall-clock
+// sleeps or any real network access.
+func TestRunRebuildOnHostIPv6Change(t *testing.T) {
+	for _, tc := range []string{"gain", "loss", "reverted while queued", "reverted while preparing", "table unavailable"} {
+		t.Run(tc, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				var v6, unreadable atomic.Bool
+				v6.Store(tc == "loss")
+				old := hostIPv6
+				t.Cleanup(func() { hostIPv6 = old })
+				hostIPv6 = func() (bool, error) {
+					if unreadable.Load() {
+						return false, errors.New("route table unavailable")
+					}
+					return v6.Load(), nil
+				}
+				var s script
+				if tc == "reverted while queued" {
+					s.prepareErr = map[string]error{"tunnel#2": ErrEndpointUnresolved}
+				}
+				events, opts := rebuildFakes(t, s, nil)
+				hostCheckInterval, minRebuildInterval = time.Second, 10*time.Second
+				inner := prepareBox
+				prepareBox = func(p *profile.Profile, m Mode, level string, pump *logPump) (runner, error) {
+					r, err := inner(p, m, level, pump)
+					if inst, ok := r.(*pipeRunner); ok && inst.name == "tunnel#2" {
+						switch tc {
+						case "reverted while preparing":
+							v6.Store(false)
+						case "table unavailable":
+							unreadable.Store(true)
+						}
+					}
+					return r, err
+				}
+				go func() {
+					time.Sleep(500 * time.Millisecond)
+					v6.Store(tc != "loss")
+					time.Sleep(2 * time.Second)
+					if tc == "reverted while queued" {
+						v6.Store(false)
+					}
+					time.Sleep(15 * time.Second)
+					cancel()
+				}()
+				if err := Run(ctx, testProfile(t, profile.ProviderWARP), opts); err != nil {
+					t.Fatal(err)
+				}
+				got := joined(events.get())
+				if !strings.Contains(got, "prepare tunnel#2") || strings.Contains(got, "tunnel#3") {
+					t.Fatalf("unexpected attempts: %s", got)
+				}
+				switch tc {
+				case "gain", "loss":
+					if !strings.Contains(got, "prepare tunnel#2|close permit|close tunnel#1|start tunnel#2|permit open") {
+						t.Fatalf("missing handover: %s", got)
+					}
+				case "reverted while queued":
+					if !strings.Contains(got, "prepare tunnel#2: fail") {
+						t.Fatalf("failed attempt missing: %s", got)
+					}
+				default:
+					if !strings.Contains(got, "prepare tunnel#2|close tunnel#2|close permit|close tunnel#1") {
+						t.Fatalf("stale preparation disturbed live tunnel: %s", got)
+					}
+				}
+			})
+		})
+	}
+}
+
+// An interface callback can indicate a new address on the same adapter.
+// It must wake the monitor without waiting for the periodic backstop.
+type capabilityRunner struct {
+	*fakeEgressRunner
+	v6   bool
+	wake chan struct{}
+}
+
+func (r *capabilityRunner) builtHostIPv6() bool            { return r.v6 }
+func (r *capabilityRunner) egressChanges() <-chan struct{} { return r.wake }
+
+func TestSameInterfaceIPv6Wake(t *testing.T) {
+	for _, mode := range []Mode{ModeTunnel, ModeBlock} {
+		t.Run(fmt.Sprintf("mode=%d", mode), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				events := installFakes(t, script{}, nil)
+				oldV6, oldProbe, oldCheck := hostIPv6, checkEgress, hostCheckInterval
+				t.Cleanup(func() { hostIPv6, checkEgress, hostCheckInterval = oldV6, oldProbe, oldCheck })
+				var v6 atomic.Bool
+				hostIPv6 = func() (bool, error) { return v6.Load(), nil }
+				hostCheckInterval = time.Hour
+				checkEgress = func(context.Context, diagnosticNIC, func(string, string)) EgressSample {
+					return EgressSample{TCP: true, DNS: true}
+				}
+				inner := prepareBox
+				wake := make(chan struct{}, 1)
+				prepareBox = func(p *profile.Profile, m Mode, level string, pump *logPump) (runner, error) {
+					if m != mode {
+						return nil, ErrEndpointUnresolved
+					}
+					r, err := inner(p, m, level, pump)
+					if err != nil {
+						return nil, err
+					}
+					nics := []diagnosticNIC{fakeEgressNIC(1, "Ethernet", 25)}
+					return &capabilityRunner{&fakeEgressRunner{r, nics}, v6.Load(), wake}, nil
+				}
+				go func() {
+					time.Sleep(time.Second)
+					v6.Store(true)
+					wake <- struct{}{}
+					time.Sleep(10 * time.Second)
+					cancel()
+				}()
+				err := Run(ctx, testProfile(t, profile.ProviderWARP), RunOptions{
+					LogWriter: &safeBuffer{}, RetryDelay: time.Minute,
+					OnTunnelUp: func() (io.Closer, error) {
+						if mode == ModeBlock {
+							t.Fatal("fallback opened a permit")
+						}
+						return nil, nil
+					},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				kind := "tunnel"
+				if mode == ModeBlock {
+					kind = "block"
+				}
+				got := joined(events.get())
+				want := fmt.Sprintf("prepare %s#2|close %s#1|start %s#2", kind, kind, kind)
+				if !strings.Contains(got, want) || strings.Contains(got, "#3") {
+					t.Fatalf("same-adapter transition: %s", got)
+				}
+			})
+		})
 	}
 }
 
@@ -370,5 +506,20 @@ func TestRebuildWait(t *testing.T) {
 	}
 	if d := rebuildWait(now.Add(-3*time.Minute), now, 2*time.Minute); d != 0 {
 		t.Fatalf("wait %s", d)
+	}
+}
+
+func TestNeedsProcessRestart(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{nil, false},
+		{errors.New("tunnel: no route"), false},
+		{fmt.Errorf("stop: %w", ErrCloseTimeout), true},
+	} {
+		if got := NeedsProcessRestart(tc.err); got != tc.want {
+			t.Errorf("NeedsProcessRestart(%v) = %v", tc.err, got)
+		}
 	}
 }

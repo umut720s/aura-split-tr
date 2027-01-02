@@ -23,6 +23,11 @@ type Source interface{ Processes() ([]Process, error) }
 
 func Matches(image string, entries []string) bool { return manifest.Exact(image, entries) }
 
+// Consent for closing Discord never extends to browser tabs or their helpers.
+func CanCloseDiscord(image string, entries []string) bool {
+	return manifest.Class(image) != manifest.BrowserClass && Matches(image, entries)
+}
+
 // Gate is owned by one protection session. Cutoffs are recorded only after
 // policy readback. Unknown relevant identities are retained until absent.
 // The caller serializes Check; no destructive operation is part of this API.
@@ -73,9 +78,15 @@ func (g *Gate) Check(s Source, entries []string) (bool, string) {
 	for _, p := range procs {
 		current[p.PID] = p
 	}
+	browserNames := map[string]bool{}
+	for _, path := range entries {
+		if manifest.Class(path) == manifest.BrowserClass {
+			browserNames[manifest.Normalize(path[strings.LastIndexAny(path, `\/`)+1:])] = true
+		}
+	}
 	for _, p := range procs {
 		unresolved := p.Unresolved || p.Image == "" || p.Started.IsZero()
-		if !systemProcess(p) && (manifest.Accepts(p.Image) || (unresolved && (candidateName(p.Name) || g.relevant[id(p)]))) {
+		if !systemProcess(p) && (manifest.Accepts(p.Image) || (unresolved && (candidateName(p.Name) || browserNames[strings.ToLower(p.Name)] || g.relevant[id(p)]))) {
 			relevant[id(p)] = true
 		}
 	}
@@ -119,7 +130,7 @@ func (g *Gate) Check(s Source, entries []string) (bool, string) {
 		return false, fmt.Sprintf("%d olası Discord sürecinin kimliği/başlangıcı okunamadı: %s; süreç kapanana veya kimliği çözülene kadar bekliyor. Discord'u tamamen kapatıp yeniden başlatın.", unresolved, strings.Join(blockers, ", "))
 	}
 	if pending > 0 {
-		return false, fmt.Sprintf("%d koruma öncesi veya kaydı eksik Discord süreci açık; bekliyor: Discord'u tamamen kapatıp yeniden başlatın.", pending)
+		return false, fmt.Sprintf("%d koruma öncesi veya kaydı eksik süreç açık. Discord ve varsa özel tarayıcıyı tamamen kapatın.", pending)
 	}
 	return true, "Koruma öncesi manifest süreçleri kalmadı; eski akış kapısı tamamlandı."
 }

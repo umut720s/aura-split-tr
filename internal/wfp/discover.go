@@ -13,7 +13,7 @@ import (
 )
 
 // Discovery caps: a hostile or broken profile cannot make the policy grow
-// without bound. Every app-* version directory that exists is covered
+// without bound. Every client version directory that exists is covered
 // (newest first) up to MaxPaths; hitting any cap is reported as
 // ErrCapReached, which makes the pass incomplete (add-only, never prunes)
 // instead of silently leaving executables out.
@@ -50,10 +50,11 @@ func lstatPlain(p string) (fs.FileInfo, error) {
 }
 
 // DiscoverIn finds Discord executables in the given user profile
-// directories: <profile>\AppData\Local\<install>\Update.exe and
-// <profile>\AppData\Local\<install>\app-*\*.exe and bounded module helpers. No component of
-// a returned path is a reparse point. Missing directories are not errors;
-// other errors are joined and returned together with the partial result.
+// directories: in <profile>\AppData\Local\<install> the launcher and the
+// updaters, in each of its client directories (app-*, phoenix-*) *.exe and
+// bounded module helpers. No component of a returned path is a reparse point.
+// Missing directories are not errors; other errors are joined and returned
+// together with the partial result.
 func DiscoverIn(profileDirs []string) ([]string, error) {
 	var out []string
 	var errs []error
@@ -120,8 +121,12 @@ profiles:
 				note(err)
 				continue
 			}
-			if upd := filepath.Join(inst, "Update.exe"); isPlainFile(upd, note) {
-				if !add(upd) {
+			for _, exe := range []string{"Update.exe", "updater_bootstrap.exe", name + ".exe"} {
+				exe = filepath.Join(inst, exe)
+				if !isPlainFile(exe, note) {
+					continue
+				}
+				if !add(exe) {
 					break profiles
 				}
 				if profileFull {
@@ -136,7 +141,7 @@ profiles:
 					continue profiles
 				}
 			}
-			for _, dir := range appDirs(inst, note) {
+			for _, dir := range versionDirs(inst, note) {
 				for _, exe := range discordExes(dir, note) {
 					if !add(exe) {
 						break profiles
@@ -160,13 +165,14 @@ func isPlainFile(p string, note func(error)) bool {
 	return fi.Mode().IsRegular()
 }
 
-// appDirs returns every app-* directory, newest version first.
-func appDirs(inst string, note func(error)) []string {
+// versionDirs returns every client directory (manifest.VersionDir), newest
+// version first.
+func versionDirs(inst string, note func(error)) []string {
 	ents := readEntries(inst, 4096, note)
 	var names []string
 	for _, e := range ents {
 		n := e.Name()
-		if !strings.HasPrefix(strings.ToLower(n), "app-") {
+		if !manifest.VersionDir(n) {
 			continue
 		}
 		fi, err := lstatPlain(filepath.Join(inst, n))
@@ -276,7 +282,7 @@ type WatchTarget struct {
 
 // WatchTargetsIn returns, for every profile, its AppData\Local directory
 // (direct children only: a new Discord install directory) and every
-// existing Discord install directory (whole subtree: new app-* versions
+// existing Discord install directory (whole subtree: new versions
 // and executables). Reparse points are never watched.
 func WatchTargetsIn(profileDirs []string) []WatchTarget {
 	var out []WatchTarget
@@ -323,8 +329,11 @@ func equalTargets(a, b []WatchTarget) bool {
 // versionLess compares "app-1.0.9010"-style names numerically per dot
 // component; non-numeric parts compare as strings.
 func versionLess(a, b string) bool {
-	pa := strings.Split(strings.TrimPrefix(strings.ToLower(a), "app-"), ".")
-	pb := strings.Split(strings.TrimPrefix(strings.ToLower(b), "app-"), ".")
+	version := func(dir string) []string {
+		_, v, _ := strings.Cut(strings.ToLower(dir), "-")
+		return strings.Split(v, ".")
+	}
+	pa, pb := version(a), version(b)
 	for i := 0; i < len(pa) && i < len(pb); i++ {
 		var na, nb int
 		_, ea := fmt.Sscanf(pa[i], "%d", &na)
@@ -340,4 +349,36 @@ func versionLess(a, b string) bool {
 		}
 	}
 	return len(pa) < len(pb)
+}
+
+// DiscoveryError separates the two independent inventories, so that a
+// problem with the opt-in browser cannot refuse Discord's tunnel.
+type DiscoveryError struct {
+	Desktop error
+	Browser error
+}
+
+func (e *DiscoveryError) Error() string { return errors.Join(e.Desktop, e.Browser).Error() }
+
+func (e *DiscoveryError) Unwrap() []error { return []error{e.Desktop, e.Browser} }
+
+func discoveryErr(desktop, browser error) error {
+	if desktop == nil && browser == nil {
+		return nil
+	}
+	return &DiscoveryError{Desktop: desktop, Browser: browser}
+}
+
+// addDedicated appends the executables of the opt-in browser to found.
+func addDedicated(found []string, desktopErr error, dedicated []string, browserErr error) ([]string, error) {
+	for _, path := range dedicated {
+		if manifest.Class(path) != manifest.BrowserClass {
+			return found, discoveryErr(desktopErr, errors.Join(browserErr, errors.New("özel tarayıcı için desteklenmeyen Program Files yolu")))
+		}
+		if len(found) >= MaxPaths {
+			return found, discoveryErr(desktopErr, errors.Join(browserErr, ErrCapReached))
+		}
+		found = append(found, path)
+	}
+	return found, discoveryErr(desktopErr, browserErr)
 }

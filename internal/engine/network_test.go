@@ -90,6 +90,12 @@ func TestProberNetworkChanges(t *testing.T) {
 		if len(calls) != 3 {
 			t.Fatal("interface change must probe")
 		}
+		link.gateway = [4]byte{192, 0, 2, 1}
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if len(calls) != 4 || results[len(results)-2].State != ConnConnecting || results[len(results)-1].State != ConnVerified {
+			t.Fatalf("same NIC with a new gateway must invalidate and recheck: %+v", results)
+		}
 		for i := 1; i < len(calls); i++ {
 			if calls[i].Sub(calls[i-1]) < 10*time.Second {
 				t.Fatal("probe not debounced")

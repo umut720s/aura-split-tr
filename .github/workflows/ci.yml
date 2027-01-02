@@ -34,7 +34,17 @@ env:
 
 jobs:
   check:
-    runs-on: windows-latest
+    # Exercise two generations of BFE + Windows Installer independently.
+    name: ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: check
+          - os: windows-2022
+            label: check-2022
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
@@ -61,6 +71,9 @@ jobs:
         run: |
           $files = gofmt -l .
           if ($files) { Write-Host "gofmt needed:"; $files; exit 1 }
+
+      - name: Test leak analyzer (synthetic fixtures only)
+        run: python -I -B ./tools/leaktest/test_analyze.py
 
       - name: Build (release tags)
         run: ./build.ps1 -Version 0.0.0-ci -NoMsi
@@ -105,16 +118,34 @@ jobs:
           & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g "WixToolset.Util.wixext/$env:WIX_VERSION"
 
       # Builds both executables (auraclean is embedded only) and the MSI (MSI
-      # version 0.0.0) and validates the MSI with the ICE rules. Nothing is
-      # installed. Unsigned; CI artifacts are for testing only (no
-      # provenance: that is produced by the release workflow).
+      # version 0.0.0) and validates the MSI with the ICE rules. The separate
+      # sandbox step below tests this unsigned package on trusted runs only.
+      # Only the separate release workflow produces build provenance.
       - name: Build exe + MSI
         run: ./build.ps1 -Version 0.0.0-ci
+
+      - name: Inspect MSI payloads and reject unsigned signature controls
+        run: ./tools/ci/check-signatures.ps1 -Msi dist/AuraSplitTR-0.0.0-ci-x64.msi
+
+      # Keep pull_request (never pull_request_target), read-only permissions
+      # and no stored credentials. Never install a fork's or a bot's package.
+      - name: Hosted Windows sandbox (WFP loopback and unconfigured MSI)
+        if: >-
+          github.repository == 'umut720s/aura-split-tr' &&
+          !endsWith(github.actor, '[bot]') &&
+          (github.event_name == 'push' ||
+           (github.event_name == 'pull_request' &&
+            github.event.pull_request.head.repo.full_name == github.repository &&
+            !endsWith(github.event.pull_request.user.login, '[bot]')))
+        timeout-minutes: 8
+        env:
+          AURA_CI_SANDBOX: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+        run: ./tools/ci/windows-sandbox.ps1
 
       - name: Upload CI build (unsigned, testing only)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: aurasplit-ci-${{ github.sha }}
+          name: aurasplit-ci-${{ matrix.os }}-${{ github.sha }}
           path: |
             dist/aurasplit.exe
             dist/AuraSplitTR-*-x64.msi

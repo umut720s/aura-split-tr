@@ -9,6 +9,20 @@ import time
 from pathlib import Path
 
 
+def tunnel_receipts(records, expected):
+    """Every receipt of a nonce must agree with the independently verified exit."""
+    digest = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
+    receipts = {}
+    for record in records:
+        receipt = receipts.setdefault(record['nonce'], {
+            'received_via_tunnel': True,
+            'evidence': 'receiver-records-sha256:' + digest,
+        })
+        if record['source'] != expected:
+            receipt['received_via_tunnel'] = False
+    return receipts
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--bind', required=True, help='Literal receiver address')
@@ -34,9 +48,7 @@ def main():
                 continue
             if re.fullmatch(rb'AURA-P0B-[0-9a-f]{32}', data):
                 records.append(dict(time=time.time(), nonce=data.decode('ascii'), source=sender[0], port=sender[1]))
-    digest = hashlib.sha256(json.dumps(records, sort_keys=True).encode()).hexdigest()
-    receipts = {r['nonce']: dict(received_via_tunnel=r['source'] == expected,
-                               evidence='receiver-records-sha256:' + digest) for r in records}
+    receipts = tunnel_receipts(records, expected)
     with args.out.open('x', encoding='utf-8') as output:
         json.dump(dict(records=records, tunnel_receipts=receipts), output, indent=2)
     print('Private receiver records saved; merge tunnel_receipts into the private operator review.')

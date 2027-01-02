@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -99,7 +100,7 @@ func TestDescribeCleanup(t *testing.T) {
 // nothing is installed or everything was removed; non-zero on any failure
 // that could leave Discord blocked, so the uninstall rolls back.
 func TestRunRecoverExitCodes(t *testing.T) {
-	notInstalled := errors.New("The specified service does not exist as an installed service.")
+	notInstalled := service.ErrNotInstalled
 	ok := func() error { return nil }
 	none := func() (bool, int, error) { return false, 0, nil }
 	cases := []struct {
@@ -114,7 +115,9 @@ func TestRunRecoverExitCodes(t *testing.T) {
 		{"policy still present", true, recoverOps{ok, ok, ok, func() (bool, int, error) { return true, 2, nil }}, 1},
 		{"service cannot be stopped (msi)", true, recoverOps{ok, func() error { return errors.New("timeout") }, ok, none}, 1},
 		{"service cannot be stopped (interactive)", false, recoverOps{ok, func() error { return errors.New("timeout") }, ok, none}, 0},
-		{"disable fails is only a warning", true, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 0},
+		{"disable failed, rollback", true, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 1},
+		{"disable failed, emergency recovery", false, recoverOps{func() error { return errors.New("access denied") }, ok, ok, none}, 0},
+		{"cannot confirm removal", true, recoverOps{ok, ok, ok, func() (bool, int, error) { return false, 0, errors.New("BFE unavailable") }}, 1},
 	}
 	for _, c := range cases {
 		if got := runRecover(c.msi, c.ops); got != c.want {
@@ -129,8 +132,9 @@ func TestIsNotInstalled(t *testing.T) {
 		want bool
 	}{
 		{nil, false},
-		{errors.New("service does not exist: not installed (kurulu değil)"), true},
-		{errors.New("open service: The specified service does not exist as an installed service. (1060)"), true},
+		{service.ErrNotInstalled, true},
+		{errors.New("service does not exist: not installed (kurulu değil)"), false},
+		{errors.New("open service: The specified service does not exist as an installed service. (1060)"), false},
 		{errors.New("access denied"), false},
 	} {
 		if got := isNotInstalled(c.err); got != c.want {
@@ -199,5 +203,48 @@ func TestSplitArgs(t *testing.T) {
 	}
 	if _, elevated := splitArgs([]string{"status"}); elevated {
 		t.Fatal("elevated without flag")
+	}
+}
+
+func TestStoppedScopeIsNotUniversal(t *testing.T) {
+	for _, tc := range []struct {
+		installed bool
+		n         int
+		err       error
+		want      string
+	}{
+		{true, 2, nil, "2 program yolu"},
+		{true, 0, nil, "doğrudan bağlanabilir"},
+		{false, 0, nil, "doğrudan bağlanabilir"},
+		{true, 2, errors.New("denied"), "bilinmiyor"},
+	} {
+		got := stoppedPolicyMessage(tc.installed, tc.n, tc.err)
+		if !strings.Contains(got, tc.want) || strings.Contains(got, "hiçbir yere") {
+			t.Fatal(got)
+		}
+	}
+}
+
+// What may survive inside the process (a hanging tunnel, an open permit
+// session) ends it; the supervisor retries everything else in place.
+func TestSupervisorErrorEndsProcess(t *testing.T) {
+	stopped, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name  string
+		ctx   context.Context
+		err   error
+		fatal bool
+	}{
+		{"hanging tunnel", context.Background(), fmt.Errorf("stop: %w", engine.ErrCloseTimeout), true},
+		{"surviving permit", context.Background(), fmt.Errorf("%w: denied", engine.ErrPermitClose), true},
+		{"ordinary failure", context.Background(), errors.New("no route"), false},
+		{"clean end", context.Background(), nil, false},
+		{"requested stop", stopped, fmt.Errorf("%w: denied", engine.ErrPermitClose), false},
+	} {
+		got := supervisorError(tc.ctx, tc.err)
+		if errors.Is(got, service.ErrFatal) != tc.fatal || !errors.Is(got, tc.err) {
+			t.Errorf("%s: %v", tc.name, got)
+		}
 	}
 }

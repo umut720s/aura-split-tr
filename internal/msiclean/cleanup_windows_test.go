@@ -4,6 +4,7 @@ package msiclean
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -12,6 +13,9 @@ import (
 	"testing"
 
 	"aurasplit/internal/paths"
+	"aurasplit/internal/service"
+
+	"golang.org/x/sys/windows"
 )
 
 func TestUninstallRecoveryGateAndOutput(t *testing.T) {
@@ -66,6 +70,33 @@ func TestUninstallRecoveryGateAndOutput(t *testing.T) {
 				}
 			} else if !strings.Contains(string(output), "Not: karantina klasörleri silinmedi (elle inceleyin):\n   güvenilir\n   yabancı\n") {
 				t.Fatalf("missing quarantine notice: %q", output)
+			}
+		})
+	}
+}
+
+func TestMSIStopsBeforePolicyRemoval(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		disable, stop error
+		want          string
+		code          int
+	}{
+		{"disable denied", windows.ERROR_ACCESS_DENIED, nil, "disable", 1},
+		{"unrelated message", errors.New("file does not exist (1060)"), nil, "disable", 1},
+		{"stop timeout", nil, errors.New("stop timed out"), "disable stop", 1},
+		{"already absent", fmt.Errorf("SCM: %w", service.ErrNotInstalled), windows.ERROR_SERVICE_DOES_NOT_EXIST, "disable stop remove read", 0},
+		{"already stopped", nil, service.ErrNotRunning, "disable stop remove read", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			add := func(n string, err error) func() error { return func() error { calls = append(calls, n); return err } }
+			got := Recover(true, RecoverOps{
+				Disable: add("disable", tc.disable), Stop: add("stop", tc.stop), Remove: add("remove", nil),
+				Installed: func() (bool, int, error) { calls = append(calls, "read"); return false, 0, nil },
+			})
+			if got != tc.code || strings.Join(calls, " ") != tc.want {
+				t.Fatalf("code=%d calls=%v", got, calls)
 			}
 		})
 	}
